@@ -1,7 +1,8 @@
-import React from "react";
+import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {MainTemplate} from "../templates";
 import styled, { keyframes } from "styled-components";
+import LoginModal from "../molecules/modals/LoginModal";
 
 // 애니메이션 키프레임
 const float = keyframes`
@@ -387,6 +388,7 @@ const CTAButton = styled.button`
 
 const MainPage = () => {
     const navigate = useNavigate();
+    const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
     
     const features = [
         {
@@ -418,6 +420,14 @@ const MainPage = () => {
         { title: "Cyber Art", price: "0.9 ETH", icon: "🤖", status: "Popular" }
     ];
     
+    const handleGetStarted = () => {
+        setIsLoginModalOpen(true);
+    };
+    
+    const handleCloseLoginModal = () => {
+        setIsLoginModalOpen(false);
+    };
+    
     return (
         <MainTemplate>
             <PageContainer>
@@ -428,7 +438,7 @@ const MainPage = () => {
                         and build value through NFTs
                     </HeroSubtitle>
                     <HeroButtons>
-                        <PrimaryButton onClick={() => navigate('/blank-canvas')}>
+                        <PrimaryButton onClick={handleGetStarted}>
                             🚀 Get Started Now
                         </PrimaryButton>
                         <SecondaryButton onClick={() => navigate('/explore')}>
@@ -504,6 +514,11 @@ const MainPage = () => {
                     </div>
                 </LatestSection>
             </PageContainer>
+            
+            <LoginModal 
+                isOpen={isLoginModalOpen} 
+                onClose={handleCloseLoginModal} 
+            />
         </MainTemplate>
     );
 };
