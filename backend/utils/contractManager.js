@@ -401,8 +401,127 @@ const signUserOperation = async (userOp, signature, ownerAddress, userType = 'go
 };
 
 const getUserOpHash = async (userOp) => {
-    const entryPoint = new ethers.Contract(ENTRYPOINT_ADDRESS, global.ENTRYPOINT_ABI, serverWallet);
-    return await entryPoint.getUserOpHash(userOp);
+    try {
+        console.log('getUserOpHash 호출됨');
+        console.log('ENTRYPOINT_ADDRESS:', ENTRYPOINT_ADDRESS);
+        console.log('global.ENTRYPOINT_ABI 존재:', !!global.ENTRYPOINT_ABI);
+        console.log('serverWallet 존재:', !!serverWallet);
+        
+        if (!global.ENTRYPOINT_ABI) {
+            throw new Error('ENTRYPOINT_ABI not initialized');
+        }
+        
+        const entryPoint = new ethers.Contract(ENTRYPOINT_ADDRESS, global.ENTRYPOINT_ABI, serverWallet);
+        console.log('entryPoint 컨트랙트 생성됨');
+        
+        const userOpHash = await entryPoint.getUserOpHash(userOp);
+        console.log('UserOpHash 생성됨:', userOpHash);
+        return userOpHash;
+    } catch (error) {
+        console.error('getUserOpHash 오류:', error);
+        throw error;
+    }
+};
+
+// MetaMask 사용자를 위한 UserOperation 생성
+const createUserOperationForMetaMask = async (artistAddress, proposalId, tokenURI, voteCount) => {
+    try {
+        console.log('=== MetaMask UserOperation 생성 시작 ===');
+        console.log('artistAddress:', artistAddress);
+        console.log('proposalId:', proposalId);
+        console.log('tokenURI:', tokenURI);
+        console.log('voteCount:', voteCount);
+
+        if (!artworkNFT || !smartAccountFactory) {
+            console.log('컨트랙트 초기화 실패');
+            return { success: false, error: 'Contracts not initialized' };
+        }
+
+        // 1. Smart Account 생성
+        console.log('1. Smart Account 생성 중...');
+        const accountResult = await createGoogleUserAccount(artistAddress);
+        if (!accountResult.success) {
+            console.log('Smart Account 생성 실패:', accountResult.error);
+            return accountResult;
+        }
+        const smartAccountAddress = accountResult.accountAddress;
+        console.log('Smart Account 주소:', smartAccountAddress);
+
+        // 2. Paymaster 상태 확인 및 등록
+        console.log('2. Paymaster 상태 확인 중...');
+        let paymasterStatus = await checkPaymasterStatus(smartAccountAddress);
+        
+        if (!paymasterStatus.isSponsored) {
+            console.log('Paymaster에 등록 중...');
+            const registerResult = await addMetaMaskUserToPaymaster(smartAccountAddress);
+            if (!registerResult.success) {
+                console.log('Paymaster 등록 실패:', registerResult.error);
+                return { success: false, error: 'Paymaster registration failed' };
+            }
+            paymasterStatus = await checkPaymasterStatus(smartAccountAddress);
+        }
+
+        // 3. MINTER_ROLE 보장
+        const minterResult = await ensureMinterRole(smartAccountAddress);
+        if (!minterResult.success) {
+            console.log('MINTER_ROLE 설정 실패:', minterResult.error);
+            return { success: false, error: 'Failed to grant MINTER_ROLE to smart account' };
+        }
+
+        // 4. Nonce 가져오기
+        console.log('4. Nonce 가져오는 중...');
+        let nonce = 0;
+        try {
+            const entryPoint = new ethers.Contract(ENTRYPOINT_ADDRESS, global.ENTRYPOINT_ABI, serverWallet);
+            nonce = await entryPoint.getNonce(smartAccountAddress);
+            console.log('Nonce:', nonce.toString());
+        } catch (error) {
+            console.log('Nonce 가져오기 실패, 기본값 사용:', error.message);
+            nonce = 0;
+        }
+
+        // 5. CallData 인코딩
+        console.log('5. CallData 인코딩 중...');
+        const callData = await encodeMintCallData(smartAccountAddress, proposalId, tokenURI, voteCount);
+        console.log('CallData:', callData);
+
+        // 6. Paymaster 데이터 인코딩
+        console.log('6. Paymaster 데이터 인코딩 중...');
+        const paymasterAndData = await encodePaymasterData();
+        console.log('PaymasterAndData:', paymasterAndData);
+
+        // 7. UserOperation 생성
+        console.log('7. UserOperation 생성 중...');
+        const userOp = {
+            sender: smartAccountAddress,
+            nonce: nonce,
+            initCode: '0x',
+            callData: callData,
+            callGasLimit: 450000,
+            verificationGasLimit: 120000,
+            preverificationGas: 60000,
+            maxFeePerGas: ethers.parseUnits('20', 'gwei'),
+            maxPriorityFeePerGas: ethers.parseUnits('2', 'gwei'),
+            paymasterAndData: paymasterAndData,
+            signature: '0x'
+        };
+
+        // 8. UserOperation Hash 생성
+        console.log('8. UserOperation Hash 생성 중...');
+        const userOpHash = await getUserOpHash(userOp);
+        console.log('UserOp Hash:', userOpHash);
+
+        console.log('=== MetaMask UserOperation 생성 완료 ===');
+        return {
+            success: true,
+            userOp: userOp,
+            userOpHash: userOpHash
+        };
+
+    } catch (error) {
+        console.error('MetaMask UserOperation 생성 오류:', error);
+        return { success: false, error: error.message };
+    }
 };
 
 const directMintArtwork = async (artistAddress, proposalId, tokenURI, voteCount) => {
@@ -1161,11 +1280,96 @@ const buyNFT = async (buyerAddress, tokenId, transactionWallet = null, userType 
     }
 };
 
+// UserOperation 생성 (민팅용)
+const createUserOperationForMinting = async (proposalId, artistWalletAddress, title, description, imageUri) => {
+    try {
+        console.log('=== UserOperation 생성 시작 (민팅용) ===');
+        console.log('proposalId:', proposalId);
+        console.log('artistWalletAddress:', artistWalletAddress);
+        console.log('title:', title);
+        console.log('description:', description);
+        console.log('imageUri:', imageUri);
+        console.log('artworkNFT 변수 상태:', artworkNFT ? '초기화됨' : '초기화되지 않음');
+
+        // Smart Account 생성/조회
+        const accountResult = await createGoogleUserAccount(artistWalletAddress);
+        if (!accountResult.success) {
+            return { success: false, error: 'Smart Account 생성 실패: ' + accountResult.error };
+        }
+
+        const smartAccountAddress = accountResult.accountAddress;
+        console.log('Smart Account 주소:', smartAccountAddress);
+
+        // artworkNFT 컨트랙트 확인
+        if (!artworkNFT) {
+            console.error('artworkNFT 컨트랙트가 초기화되지 않음');
+            return { success: false, error: 'ArtworkNFT contract not initialized' };
+        }
+
+        // NFT 민팅을 위한 callData 생성
+        console.log('NFT 민팅 callData 생성 시작');
+        const mintData = await artworkNFT.mintApprovedArtwork.populateTransaction(
+            smartAccountAddress,
+            proposalId,
+            imageUri, // tokenURI로 사용
+            10 // voteCount (임시값)
+        );
+
+        const callData = encodeExecute(ARTWORK_NFT_ADDRESS, 0, mintData.data);
+        console.log('민팅 callData 생성 완료');
+
+        // UserOperation 생성
+        const userOp = {
+            sender: smartAccountAddress,
+            nonce: await getNonce(smartAccountAddress),
+            initCode: '0x',
+            callData: callData,
+            callGasLimit: ethers.parseUnits('500000', 'wei'),
+            verificationGasLimit: ethers.parseUnits('500000', 'wei'),
+            preverificationGas: ethers.parseUnits('50000', 'wei'),
+            maxFeePerGas: ethers.parseUnits('20', 'gwei'),
+            maxPriorityFeePerGas: ethers.parseUnits('2', 'gwei'),
+            paymasterAndData: PAYMASTER_ADDRESS + '00',
+            signature: '0x'
+        };
+
+        // UserOperation Hash 계산
+        const userOpHash = await getUserOpHash(userOp);
+        console.log('UserOperation Hash:', userOpHash);
+
+        // BigInt 값들을 문자열로 변환
+        const serializedUserOp = {
+            sender: userOp.sender,
+            nonce: userOp.nonce.toString(),
+            initCode: userOp.initCode,
+            callData: userOp.callData,
+            callGasLimit: userOp.callGasLimit.toString(),
+            verificationGasLimit: userOp.verificationGasLimit.toString(),
+            preverificationGas: userOp.preverificationGas.toString(),
+            maxFeePerGas: userOp.maxFeePerGas.toString(),
+            maxPriorityFeePerGas: userOp.maxPriorityFeePerGas.toString(),
+            paymasterAndData: userOp.paymasterAndData,
+            signature: userOp.signature
+        };
+
+        return {
+            success: true,
+            userOp: serializedUserOp,
+            userOpHash: userOpHash
+        };
+
+    } catch (error) {
+        console.error('createUserOperationForMinting error:', error);
+        return { success: false, error: error.message };
+    }
+};
+
 module.exports = {
     initialize,
     createGoogleUserAccount,
     mintApprovedArtwork,
     checkPaymasterStatus,
+    createUserOperationForMetaMask,
     depositFundsToPaymaster,
     directMintArtwork,
     checkMintedNFT,
@@ -1180,5 +1384,6 @@ module.exports = {
     getNFTOwner,
     getEthBalance,
     getAllListings,
-    buyNFT
+    buyNFT,
+    createUserOperationForMinting
 };

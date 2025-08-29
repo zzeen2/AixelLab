@@ -51,11 +51,14 @@ export const getPendingMints = async () => {
 }
 
 // 민팅 실행
-export const executeMinting = async (proposalId, password) => {
+export const executeMinting = async (proposalId, password, signature = null) => {
     try {
-        const response = await axios.post(`http://localhost:4000/voting/${proposalId}/mint`, {
-            password
-        }, {
+        const requestBody = { password };
+        if (signature) {
+            requestBody.signature = signature;
+        }
+        
+        const response = await axios.post(`http://localhost:4000/voting/${proposalId}/mint`, requestBody, {
             withCredentials: true
         });
         return response.data;
@@ -74,6 +77,19 @@ export const getMintingStatus = async (proposalId) => {
         return response.data;
     } catch (error) {
         console.error('민팅 상태 조회 실패:', error);
+        throw error;
+    }
+}
+
+// UserOperation 생성
+export const createUserOperation = async (proposalId) => {
+    try {
+        const response = await axios.post(`http://localhost:4000/voting/${proposalId}/create-userop`, {}, {
+            withCredentials: true
+        });
+        return response.data;
+    } catch (error) {
+        console.error('UserOperation 생성 실패:', error);
         throw error;
     }
 }

@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import styled from 'styled-components';
+import { ethers } from 'ethers';
 import { getArtworkDetail, getNFTDetail } from '../../api/user';
 import { listNFT, getListing } from '../../api/marketplace';
 import { getCurrentUser } from '../../api/auth';
+import { executeMinting, getUserOpHash, createUserOperation } from '../../api/voting';
 import NFTDetailTemplate from '../templates/NFTDetailTemplate';
 import CreatorInfo from '../molecules/ui/CreatorInfo';
 import DetailItem from '../molecules/ui/DetailItem';
@@ -556,17 +558,6 @@ const VotingArtworkDetail = ({ artwork }) => {
                 </ArtistDetails>
             </ArtistInfo>
 
-            <div style={{ marginTop: '24px', padding: '16px', background: 'rgba(255, 255, 255, 0.05)', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.1)' }}>
-                <div style={{ fontSize: '14px', fontWeight: '600', color: '#fff', marginBottom: '8px' }}>Voting Progress</div>
-                <div style={{ fontSize: '24px', fontWeight: '700', color: '#8b5cf6' }}>{votesFor}/{threshold}</div>
-                <div style={{ marginTop: '12px', display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    <div style={{ flex: 1, height: '8px', background: 'rgba(255, 255, 255, 0.1)', borderRadius: '4px', overflow: 'hidden' }}>
-                        <div style={{ height: '100%', background: 'linear-gradient(90deg, #8b5cf6, #ec4899)', width: `${percentage}%` }}></div>
-                    </div>
-                    <span style={{ fontSize: '12px', color: 'rgba(255, 255, 255, 0.7)', fontWeight: '600' }}>{percentage.toFixed(1)}%</span>
-                </div>
-            </div>
-
             <div style={{ marginTop: '24px', padding: '16px', background: 'rgba(139, 92, 246, 0.1)', borderRadius: '12px', border: '1px solid rgba(139, 92, 246, 0.3)' }}>
                 <div style={{ fontSize: '14px', fontWeight: '600', color: '#8b5cf6', marginBottom: '12px' }}>Voting Progress</div>
                 <div style={{ fontSize: '24px', fontWeight: '700', color: '#8b5cf6', marginBottom: '12px' }}>{votesFor}/{threshold}</div>
@@ -672,6 +663,8 @@ const NFTDetailPage = ({ isModal }) => {
     const [listingInfo, setListingInfo] = useState(null);
     const [listing, setListing] = useState({ busy: false, msg: '' });
     const [currentUser, setCurrentUser] = useState(null);
+    const [userInfo, setUserInfo] = useState(null);
+    const [isMinting, setIsMinting] = useState(false);
     // 탭 상태 제거
     const [error, setError] = useState(null);
 
@@ -679,6 +672,11 @@ const NFTDetailPage = ({ isModal }) => {
         const fetchData = async () => {
             try {
                 setLoading(true);
+                
+                // 현재 사용자 정보 가져오기
+                const user = await getCurrentUser();
+                setUserInfo(user);
+                
                 const artworkDetail = await getArtworkDetail(id);
                 setArtwork(artworkDetail.artwork);
                 if (artworkDetail.artwork?.status === 'minted') {
@@ -731,6 +729,100 @@ const NFTDetailPage = ({ isModal }) => {
 
     const handleClose = () => {
         navigate(-1); // 이전 페이지로 돌아가기
+    };
+
+    const handleMinting = async (proposalId) => {
+        if (!proposalId) {
+            alert('제안 정보를 찾을 수 없습니다.');
+            return;
+        }
+
+        console.log('민팅 시작 - userInfo:', userInfo);
+        console.log('민팅 시작 - currentUser:', currentUser);
+
+        try {
+            setIsMinting(true);
+            
+            // userInfo가 없으면 currentUser를 사용
+            const user = userInfo?.user || userInfo || currentUser;
+            console.log('사용할 사용자 정보:', user);
+            
+                       if (user?.login_type === 'metamask') {
+               // MetaMask 사용자
+               console.log('MetaMask로 민팅 진행');
+               
+               try {
+                   // 1. 백엔드에서 UserOperation 생성
+                   console.log('UserOperation 생성 중...');
+                   const userOpResponse = await createUserOperation(proposalId);
+                   
+                   if (!userOpResponse.success) {
+                       alert('UserOperation 생성에 실패했습니다: ' + (userOpResponse.error || 'Unknown error'));
+                       return;
+                   }
+                   
+                   const { userOp, userOpHash } = userOpResponse;
+                   console.log('생성된 UserOperation:', userOp);
+                   console.log('UserOperation Hash:', userOpHash);
+                   
+                   // 2. MetaMask로 UserOperation Hash 서명
+                   console.log('MetaMask로 서명 중...');
+                   if (!window.ethereum) {
+                       alert('MetaMask가 설치되지 않았습니다.');
+                       return;
+                   }
+                   
+                   const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+                   const account = accounts[0];
+                   
+                   // UserOperation Hash를 bytes로 변환하여 서명
+                   const messageBytes = ethers.getBytes(userOpHash);
+                   const signature = await window.ethereum.request({
+                       method: 'personal_sign',
+                       params: [ethers.hexlify(messageBytes), account]
+                   });
+                   
+                   console.log('서명 완료:', signature);
+                   
+                   // 3. 서명된 UserOperation으로 민팅 실행
+                   console.log('서명된 UserOperation으로 민팅 실행 중...');
+                   const response = await executeMinting(proposalId, null, signature);
+                   
+                   if (response.success) {
+                       alert('NFT 민팅이 성공적으로 완료되었습니다!');
+                       // 페이지 새로고침
+                       window.location.reload();
+                   } else {
+                       alert('민팅에 실패했습니다: ' + (response.error || 'Unknown error'));
+                   }
+               } catch (error) {
+                   console.error('MetaMask 민팅 오류:', error);
+                   alert('민팅에 실패했습니다: ' + (error.message || 'Unknown error'));
+               }
+           } else {
+                // Google 사용자
+                console.log('Google로 민팅 진행');
+                const password = window.prompt('민팅 비밀번호를 입력하세요:') || '';
+                if (!password) {
+                    setIsMinting(false);
+                    return;
+                }
+                
+                const response = await executeMinting(proposalId, password);
+                if (response.success) {
+                    alert('NFT 민팅이 성공적으로 완료되었습니다!');
+                    // 페이지 새로고침
+                    window.location.reload();
+                } else {
+                    alert('민팅에 실패했습니다: ' + (response.error || 'Unknown error'));
+                }
+            }
+        } catch (error) {
+            console.error('민팅 오류:', error);
+            alert('민팅에 실패했습니다: ' + (error.message || 'Unknown error'));
+        } finally {
+            setIsMinting(false);
+        }
     };
 
     const handleList = async () => {
@@ -849,6 +941,15 @@ const NFTDetailPage = ({ isModal }) => {
                                   {artwork.status === 'minted' && (!listingInfo || !listingInfo.active) && (
                                     <PrimaryButton onClick={handleList} disabled={listing.busy}>
                                       {listing.busy ? 'Listing...' : 'List for sale'}
+                                    </PrimaryButton>
+                                  )}
+                                  {artwork.status === 'approved' && artwork.proposal && (
+                                    <PrimaryButton 
+                                      onClick={() => handleMinting(artwork.proposal.id)}
+                                      disabled={isMinting}
+                                      style={{ background: '#8b5cf6' }}
+                                    >
+                                      {isMinting ? '민팅 중...' : 'Mint NFT'}
                                     </PrimaryButton>
                                   )}
                                 </ActionBar>

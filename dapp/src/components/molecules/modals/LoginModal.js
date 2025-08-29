@@ -1,5 +1,6 @@
 import React from 'react';
 import styled from 'styled-components';
+import { useNavigate } from 'react-router-dom';
 import { requestMetaMaskMessage, verifyMetaMaskSignature } from '../../../api/auth';
 
 const ModalOverlay = styled.div`
@@ -188,6 +189,8 @@ const Divider = styled.div`
 `;
 
 const LoginModal = ({ isOpen, onClose }) => {
+    const navigate = useNavigate();
+    
     const handleGoogleLogin = async () => {
         try {
             window.location.href = "http://localhost:4000/auth/google";
@@ -249,8 +252,8 @@ const LoginModal = ({ isOpen, onClose }) => {
                 // 모달 닫기
                 onClose();
                 
-                // 페이지 새로고침으로 상태 업데이트
-                window.location.reload();
+                // 마이페이지로 이동
+                navigate('/profile');
             } else {
                 alert('Login failed. Please try again in a moment');
             }

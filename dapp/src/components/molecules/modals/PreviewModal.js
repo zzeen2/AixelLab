@@ -223,7 +223,7 @@ const PreviewModal = ({ isOpen, imageUrl, onClose }) => {
       setIsUploading(true);
       await uploadToIPFS(imageUrl, title, description, price || null);
       onClose();
-      navigate("/");
+      navigate("/profile");
     } finally {
       setIsUploading(false);
     }

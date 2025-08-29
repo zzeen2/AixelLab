@@ -5,6 +5,12 @@ const { checkVoteThreshold } = require('../services/mintingService');
 const contractManager = require('../utils/contractManager');
 const db = require('../models');
 
+// 모든 요청에 대한 로깅 미들웨어
+router.use((req, res, next) => {
+    console.log(`[${new Date().toISOString()}] ${req.method} ${req.path} - Body:`, req.body);
+    next();
+});
+
 // 투표 목록 조회
 router.get('/', async (req, res) => {
     try {
@@ -263,6 +269,134 @@ router.post('/:id/mint', async (req, res) => {
     }
 });
 
+// UserOperation Hash 생성 API
+router.post('/:id/userop-hash', async (req, res) => {
+    try {
+        const currentUser = await getCurrentUser(req);
+        if (!currentUser) {
+            return res.status(401).json({ error: 'Authentication required' });
+        }
+
+        const proposalId = req.params.id;
+        const { userOp } = req.body;
+
+        if (!userOp) {
+            return res.status(400).json({ error: 'UserOperation이 필요합니다.' });
+        }
+
+        // UserOperation Hash 생성
+        const userOpHash = await contractManager.getUserOpHash(userOp);
+        
+        res.json({
+            success: true,
+            userOpHash
+        });
+
+    } catch (error) {
+        console.error('Error generating UserOperation hash:', error);
+        res.status(500).json({ error: 'UserOperation Hash 생성 중 오류가 발생했습니다.' });
+    }
+});
+
+// MetaMask 사용자를 위한 UserOperation 생성 API
+router.post('/:id/create-userop', async (req, res) => {
+    try {
+        console.log('=== createUserOperation 엔드포인트 시작 ===');
+        
+        const currentUser = await getCurrentUser(req);
+        console.log('currentUser:', currentUser);
+        
+        if (!currentUser) {
+            console.log('인증 실패: currentUser가 없음');
+            return res.status(401).json({ error: 'Authentication required' });
+        }
+
+        const proposalId = req.params.id;
+        console.log(`Creating UserOperation for proposal ${proposalId} by user ${currentUser.userId}`);
+
+        // 프로포절 조회
+        const proposal = await db.Proposal.findByPk(proposalId, {
+            include: [
+                {
+                    model: db.Artwork,
+                    as: 'artwork',
+                    include: [
+                        {
+                            model: db.User,
+                            as: 'User'
+                        }
+                    ]
+                }
+            ]
+        });
+
+        console.log('조회된 proposal:', proposal ? '존재함' : '없음');
+
+        if (!proposal) {
+            console.log('프로포절을 찾을 수 없음');
+            return res.status(404).json({ error: 'Proposal not found' });
+        }
+
+        console.log('프로포절 정보:', {
+            id: proposal.id,
+            artwork: proposal.artwork ? {
+                title: proposal.artwork.title,
+                description: proposal.artwork.description,
+                image_ipfs_uri: proposal.artwork.image_ipfs_uri
+            } : '없음',
+            user: proposal.artwork?.User ? {
+                id: proposal.artwork.User.id,
+                login_type: proposal.artwork.User.login_type,
+                eoa_address: proposal.artwork.User.eoa_address,
+                wallet_address: proposal.artwork.User.wallet_address
+            } : '없음'
+        });
+
+        // 작가 지갑 주소 가져오기
+        const artistWalletAddress = await getArtistWalletAddress(proposal.artwork.User);
+        console.log('작가 지갑 주소:', artistWalletAddress);
+        
+        if (!artistWalletAddress) {
+            console.log('작가 지갑 주소를 찾을 수 없음');
+            return res.status(400).json({ error: 'Artist wallet address not found' });
+        }
+
+        // UserOperation 생성
+        console.log('contractManager.createUserOperationForMinting 호출 시작');
+        const userOpResult = await contractManager.createUserOperationForMinting(
+            proposalId,
+            artistWalletAddress,
+            proposal.artwork.title,
+            proposal.artwork.description,
+            proposal.artwork.image_ipfs_uri
+        );
+
+        console.log('UserOperation 생성 결과:', userOpResult);
+
+        if (userOpResult.success) {
+            console.log('UserOperation 생성 성공');
+            res.json({
+                success: true,
+                userOp: userOpResult.userOp,
+                userOpHash: userOpResult.userOpHash
+            });
+        } else {
+            console.log('UserOperation 생성 실패:', userOpResult.error);
+            res.status(400).json({
+                success: false,
+                error: userOpResult.error
+            });
+        }
+
+    } catch (error) {
+        console.error('Error creating UserOperation:', error);
+        res.status(500).json({
+            success: false,
+            error: 'Internal server error'
+        });
+    }
+});
+
 // 메타마스크 사용자를 위한 UserOperation 서명 API
 router.post('/:id/sign-userop', async (req, res) => {
     try {
@@ -429,6 +563,119 @@ router.post('/:id/userop-hash', async (req, res) => {
     }
 });
 
+// 투표 상태 디버깅용
+router.get('/:id/debug', async (req, res) => {
+    try {
+        const proposalId = req.params.id;
+        
+        const proposal = await db.Proposal.findByPk(proposalId, {
+            include: [
+                {
+                    model: db.Vote,
+                    as: 'votes'
+                },
+                {
+                    model: db.Artwork,
+                    as: 'artwork'
+                }
+            ]
+        });
+
+        if (!proposal) {
+            return res.status(404).json({ error: 'Proposal not found' });
+        }
+
+        const votesFor = proposal.votes ? proposal.votes.filter(vote => vote.vote_type === 'for').length : 0;
+        const votesAgainst = proposal.votes ? proposal.votes.filter(vote => vote.vote_type === 'against').length : 0;
+        const threshold = process.env.VOTE_THRESHOLD || 10;
+        const readyForMinting = votesFor >= threshold;
+
+        console.log(`=== 투표 디버깅 정보 ===`);
+        console.log(`제안 ID: ${proposalId}`);
+        console.log(`찬성 투표: ${votesFor}`);
+        console.log(`반대 투표: ${votesAgainst}`);
+        console.log(`임계값: ${threshold}`);
+        console.log(`민팅 준비됨: ${readyForMinting}`);
+        console.log(`작품 상태: ${proposal.artwork ? proposal.artwork.status : 'unknown'}`);
+        console.log(`전체 투표 수: ${proposal.votes ? proposal.votes.length : 0}`);
+
+        res.json({
+            success: true,
+            proposalId,
+            votesFor,
+            votesAgainst,
+            totalVotes: votesFor + votesAgainst,
+            threshold,
+            readyForMinting,
+            artworkStatus: proposal.artwork ? proposal.artwork.status : 'unknown',
+            allVotes: proposal.votes ? proposal.votes.map(v => ({ id: v.id, type: v.vote_type, voter: v.voter_user_id_fk })) : []
+        });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Failed to get vote debug info' });
+    }
+});
+
+// 투표 상태 수동 업데이트
+router.post('/:id/update-status', async (req, res) => {
+    try {
+        const proposalId = req.params.id;
+        
+        const proposal = await db.Proposal.findByPk(proposalId, {
+            include: [
+                {
+                    model: db.Vote,
+                    as: 'votes'
+                },
+                {
+                    model: db.Artwork,
+                    as: 'artwork'
+                }
+            ]
+        });
+
+        if (!proposal) {
+            return res.status(404).json({ error: 'Proposal not found' });
+        }
+
+        const votesFor = proposal.votes ? proposal.votes.filter(vote => vote.vote_type === 'for').length : 0;
+        const threshold = process.env.VOTE_THRESHOLD || 10;
+        const readyForMinting = votesFor >= threshold;
+
+        console.log(`=== 투표 상태 업데이트 ===`);
+        console.log(`제안 ID: ${proposalId}`);
+        console.log(`찬성 투표: ${votesFor}/${threshold}`);
+        console.log(`민팅 준비됨: ${readyForMinting}`);
+
+        if (readyForMinting && proposal.artwork && proposal.artwork.status === 'pending') {
+            await proposal.artwork.update({
+                status: 'approved'
+            });
+            console.log(`작품 ${proposal.artwork.id} 상태를 'approved'로 업데이트했습니다.`);
+            
+            res.json({
+                success: true,
+                message: '작품 상태가 approved로 업데이트되었습니다.',
+                votesFor,
+                threshold,
+                artworkStatus: 'approved'
+            });
+        } else {
+            res.json({
+                success: true,
+                message: '업데이트가 필요하지 않습니다.',
+                votesFor,
+                threshold,
+                readyForMinting,
+                artworkStatus: proposal.artwork ? proposal.artwork.status : 'unknown'
+            });
+        }
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: 'Failed to update vote status' });
+    }
+});
+
 // 사용자의 민팅 대기 목록 조회
 router.get('/user/pending-mints', async (req, res) => {
     try {
@@ -462,7 +709,7 @@ router.get('/user/pending-mints', async (req, res) => {
         
         for (const proposal of pendingMints) {
             const voteCount = proposal.votes ? proposal.votes.filter(v => v.vote_type === 'for').length : 0;
-            const threshold = 10;
+            const threshold = process.env.VOTE_THRESHOLD || 10;
             
             console.log(`Proposal ${proposal.id}: voteCount=${voteCount}, threshold=${threshold}`);
             
@@ -517,6 +764,74 @@ router.get('/nft/:tokenId', async (req, res) => {
         }
     } catch (error) {
         console.error('Error checking NFT:', error);
+        res.status(500).json({
+            success: false,
+            error: 'Internal server error'
+        });
+    }
+});
+
+// UserOperation 생성 API
+router.post('/:id/create-userop', async (req, res) => {
+    try {
+        const currentUser = await getCurrentUser(req);
+        if (!currentUser) {
+            return res.status(401).json({ error: 'Authentication required' });
+        }
+
+        const proposalId = req.params.id;
+        console.log(`Creating UserOperation for proposal ${proposalId} by user ${currentUser.userId}`);
+
+        // 프로포절 조회
+        const proposal = await db.Proposal.findByPk(proposalId, {
+            include: [
+                {
+                    model: db.Artwork,
+                    as: 'artwork',
+                    include: [
+                        {
+                            model: db.User,
+                            as: 'User'
+                        }
+                    ]
+                }
+            ]
+        });
+
+        if (!proposal) {
+            return res.status(404).json({ error: 'Proposal not found' });
+        }
+
+        // 작가 지갑 주소 가져오기
+        const artistWalletAddress = await getArtistWalletAddress(proposal.artwork.User);
+        if (!artistWalletAddress) {
+            return res.status(400).json({ error: 'Artist wallet address not found' });
+        }
+
+        // UserOperation 생성
+        const userOpResult = await contractManager.createUserOperationForMinting(
+            proposalId,
+            artistWalletAddress,
+            proposal.artwork.title,
+            proposal.artwork.description,
+            proposal.artwork.image_ipfs_uri
+        );
+
+        if (userOpResult.success) {
+            res.json({
+                success: true,
+                userOp: userOpResult.userOp,
+                userOpHash: userOpResult.userOpHash
+            });
+        } else {
+            res.status(400).json({
+                success: false,
+                error: userOpResult.error
+            });
+        }
+
+    } catch (error) {
+        console.error('Error creating UserOperation:', error);
         res.status(500).json({
             success: false,
             error: 'Internal server error'

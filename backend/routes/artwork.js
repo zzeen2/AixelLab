@@ -52,6 +52,7 @@ router.get('/', async (req, res) => {
                     votes_for: votesFor,
                     votes_against: votesAgainst,
                     total_votes: votesFor + votesAgainst,
+                    threshold: process.env.VOTE_THRESHOLD || 10,
                     end_at: proposal.end_at
                 } : null
             };

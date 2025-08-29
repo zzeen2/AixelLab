@@ -468,6 +468,20 @@ const MintedBadge = styled.div`
   letter-spacing: 0.2px;
 `;
 
+const ApprovedBadge = styled.div`
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  background: #10b981;
+  color: white;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  z-index: 2;
+`;
+
 // 모달 스타일
 const Modal = styled.div`
   position: fixed;
@@ -615,12 +629,23 @@ const HoverMintButton = styled(CreateWalletButton)`
   position: absolute;
   left: 12px;
   right: 12px;
-  bottom: 12px;
+  bottom: 60px;
   width: auto;
-  z-index: 2;
-  opacity: 0;
-  transform: translateY(6px);
+  z-index: 10;
+  opacity: 1;
+  transform: translateY(0);
   transition: all 0.2s ease;
+  background: #8b5cf6;
+  border: none;
+  color: white;
+  font-weight: 600;
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-size: 12px;
+
+  &:hover {
+    background: #7c3aed;
+  }
 
   ${ArtworkCard}:hover & {
     opacity: 1;
@@ -677,6 +702,10 @@ const ProfilePage = () => {
     const [selectedProposal, setSelectedProposal] = useState(null);
     const [mintingPassword, setMintingPassword] = useState('');
     const [isMinting, setIsMinting] = useState(false);
+    
+    // 작품 상세 모달 관련 state
+    const [showArtworkModal, setShowArtworkModal] = useState(false);
+    const [selectedArtwork, setSelectedArtwork] = useState(null);
 
     // 탭별 작품 필터링
     const getFilteredArtworks = () => {
@@ -687,6 +716,16 @@ const ProfilePage = () => {
         switch (activeTab) {
             case 'all':
                 return artworks;
+            case 'myartworks':
+                // 서브탭에 따른 필터링
+                if (activeSubTab === 'pending') {
+                    return artworks.filter(a => a.status === 'pending');
+                } else if (activeSubTab === 'approved') {
+                    return artworks.filter(a => a.status === 'approved');
+                } else {
+                    // 서브탭이 설정되지 않은 경우 pending과 approved 모두 표시
+                    return artworks.filter(a => ['pending', 'approved'].includes(a.status));
+                }
             case 'mynfts':
                 return artworks.filter(a => a.status === 'minted' && (!!a.owner_address ? a.owner_address?.toLowerCase() === userInfo?.wallet_address?.toLowerCase() : true));
             case 'onSale':
@@ -734,8 +773,15 @@ const ProfilePage = () => {
             );
         }
 
+        console.log('필터링된 작품들:', {
+            activeTab,
+            activeSubTab,
+            filteredCount: filtered.length,
+            filteredArtworks: filtered.map(a => ({ id: a.id, title: a.title, status: a.status }))
+        });
+
         setFilteredArtworks(filtered);
-    }, [artworks, activeTab, searchTerm, listingByToken]);
+    }, [artworks, activeTab, activeSubTab, searchTerm, listingByToken]);
 
     // 민팅된 tokenId의 리스팅 정보 수집 (On Sale 탭 사용)
     useEffect(() => {
@@ -1352,12 +1398,14 @@ const ProfilePage = () => {
                                                 navigate(`/artwork/${artwork.id}`, { state: { backgroundLocation: location } });
                                             }}
                                         >
-                                            <MintedBadge>NFT</MintedBadge>
+                                            {artwork.status === 'minted' && artwork.token_id && (
+                                                <MintedBadge>NFT</MintedBadge>
+                                            )}
                                             <ArtworkImage 
                                                 src={artwork.image_ipfs_uri} 
                                                 alt={artwork.title}
                                                 onError={(e) => {
-                                                    e.target.src = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgdmlld0JveD0iMCAwIDIwMCAyMDAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxyZWN0IHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIiBmaWxsPSIjMzMzIi8+Cjx0ZXh0IHg9IjEwMCIgeT0iMTAwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjNjY2IiBmb250LXNpemU9IjE0Ij5JbWFnZSBub3QgZm91bmQ8L3VleHQ+Cjwvc3ZnPgo=';
+                                                    e.target.src = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgdmlld0JveD0iMCAwIDIwMCAyMDAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxyZWN0IHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIiBmaWxsPSIjMzMzIi8+Cjx0ZXh0IHg9IjEwMCIgeT0iMTAwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjNjY2IiBmb250LXNpemU9IjE0Ij5JbWFnZSBub3QgZm91bmQ8L3RleHQ+Cjwvc3ZnPgo=';
                                                 }}
                                             />
                                             <ArtworkOverlay>
@@ -1371,6 +1419,11 @@ const ProfilePage = () => {
                                                     <NFTId>#{artwork.token_id || 'N/A'}</NFTId>
                                                 </NFTInfo>
                                                 <NFTPrice>Token ID: {artwork.token_id}</NFTPrice>
+                                                {artwork.status === 'approved' && artwork.proposal && (
+                                                    <div style={{ fontSize: '12px', color: '#10b981', marginTop: '4px' }}>
+                                                        ✅ Ready to Mint
+                                                    </div>
+                                                )}
                                             </ArtworkInfo>
                                         </ArtworkCard>
                                     ))}
@@ -1502,36 +1555,7 @@ const ProfilePage = () => {
                                             )}
                                         </ArtworkInfo>
 
-                                        {/* Hover 시 민팅 버튼 */}
-                                        {activeTab === 'pending' && artwork.status === 'pending' && artwork.proposal && (
-                                            <HoverMintButton 
-                                                onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    setSelectedProposal(artwork.proposal);
-                                                    if (userInfo?.login_type === 'metamask') {
-                                                        setIsMinting(true);
-                                                        executeMinting(artwork.proposal.id, null)
-                                                            .then(response => {
-                                                                if (response.success) {
-                                                                    alert('NFT 민팅이 성공적으로 완료되었습니다!');
-                                                                    fetchPendingMints();
-                                                                    fetchMintedNFTs();
-                                                                }
-                                                            })
-                                                            .catch(error => {
-                                                                alert('민팅에 실패했습니다: ' + (error.response?.data?.error || error.message));
-                                                            })
-                                                            .finally(() => {
-                                                                setIsMinting(false);
-                                                            });
-                                                    } else {
-                                                        setShowMintingModal(true);
-                                                    }
-                                                }}
-                                            >
-                                                {isMinting ? 'Minting...' : 'Mint NFT'}
-                                            </HoverMintButton>
-                                        )}
+
                                     </ArtworkCard>
                                 ))}
                             </GridContainer>
@@ -1593,6 +1617,8 @@ const ProfilePage = () => {
                     </ModalContent>
                 </Modal>
             )}
+
+
 
             {/* 민팅 모달 */}
             {showMintingModal && selectedProposal && (
