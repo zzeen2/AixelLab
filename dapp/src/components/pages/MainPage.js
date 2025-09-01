@@ -194,10 +194,10 @@ const FeaturesSection = styled.div`
 
 const SectionTitle = styled.h2`
     font-size: clamp(1.8rem, 4vw, 2.5rem);
-    font-weight: 700;
-    color: #ffffff;
+  font-weight: 700;
+  color: #ffffff;
     text-align: center;
-    margin: 0 0 16px 0;
+  margin: 0 0 16px 0;
     background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
     -webkit-background-clip: text;
     -webkit-background-clip: text;
@@ -208,7 +208,7 @@ const SectionTitle = styled.h2`
 const SectionSubtitle = styled.p`
     font-size: 1rem;
     color: #a8b2d1;
-    text-align: center;
+  text-align: center;
     margin: 0 0 60px 0;
     max-width: 600px;
     margin-left: auto;
@@ -341,8 +341,8 @@ const LatestContent = styled.div`
 
 const LatestTitle = styled.h4`
     font-size: 1.1rem;
-    font-weight: 600;
-    color: #ffffff;
+  font-weight: 600;
+  color: #ffffff;
     margin-bottom: 8px;
 `;
 

@@ -853,8 +853,8 @@ const ProfilePage = () => {
                 }
                 
                 if (!cancelled) {
-                    console.log('ProfilePage - listingByToken map:', map);
-                    setListingByToken(map);
+                console.log('ProfilePage - listingByToken map:', map);
+                setListingByToken(map);
                 }
             } catch (error) {
                 console.error('ProfilePage - Error in listing fetch:', error);
@@ -1053,10 +1053,10 @@ const ProfilePage = () => {
                     setUserInfo(JSON.parse(userInfo));
                     if (JSON.parse(userInfo).login_type === 'google') {
                         const wallet = await fetchWalletStatus();
-                                        // Smart Account 및 AXC 잔액 조회 (응답값 기준)
-                const eoa = JSON.parse(userInfo).eoa_address || wallet?.eoaAddress;
-                if (eoa) {
-                    try {
+                        // Smart Account 및 AXC 잔액 조회 (응답값 기준)
+                        const eoa = JSON.parse(userInfo).eoa_address || wallet?.eoaAddress;
+                        if (eoa) {
+                            try {
                         // Smart Account 주소 강제 업데이트
                         const saRes = await getSmartAccount(eoa);
                         if (saRes.success) {
@@ -1071,21 +1071,21 @@ const ProfilePage = () => {
                             }
                         } else {
                             // 예측 모드로 폴백
-                            const saPred = await getSmartAccountPredict(eoa);
-                            if (saPred.success) {
-                                setSmartAccount(saPred.smartAccount);
-                                if (saPred.deployed) {
-                                    const balRes = await getAxcBalance(saPred.smartAccount);
-                                    if (balRes.success) setAxcBalance(Number(balRes.balance).toFixed(2));
-                                } else {
-                                    setAxcBalance('0.00');
+                                const saPred = await getSmartAccountPredict(eoa);
+                                if (saPred.success) {
+                                    setSmartAccount(saPred.smartAccount);
+                                    if (saPred.deployed) {
+                                        const balRes = await getAxcBalance(saPred.smartAccount);
+                                        if (balRes.success) setAxcBalance(Number(balRes.balance).toFixed(2));
+                                    } else {
+                                        setAxcBalance('0.00');
                                 }
+                                    }
+                                }
+                            } catch (e) {
+                                console.log('AXC balance fetch failed');
                             }
                         }
-                    } catch (e) {
-                        console.log('AXC balance fetch failed');
-                    }
-                }
                     }
                 }
 

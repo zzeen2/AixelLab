@@ -375,21 +375,29 @@ const encodeBuyBatchCallData = async (tokenId) => {
     );
 };
 
-const signUserOperation = async (userOp, signature, ownerAddress, userType = 'google') => {
+const signUserOperation = async (userOp, signature, smartAccountAddress, userType) => {
     try {
-        const entryPoint = new ethers.Contract(ENTRYPOINT_ADDRESS, global.ENTRYPOINT_ABI, serverWallet);
-        const userOpHash = await entryPoint.getUserOpHash(userOp);
+        console.log('=== UserOperation 서명 시작 ===');
+        console.log('userType:', userType);
+        console.log('signature 타입:', typeof signature);
+        console.log('signature 존재:', !!signature);
+        
+        const userOpHash = await getUserOpHash(userOp);
         console.log('UserOp Hash:', userOpHash);
 
-        // 메타마스크 사용자는 프론트에서 서명된 값을 그대로 사용
-        if (typeof signature === 'string' && signature.startsWith('0x') && signature.length > 2) {
-            return signature;
-        }
-
-        // 구글 사용자는 서버에서 비밀번호 기반 월렛으로 서명 수행 (signature 자리에 월렛 인스턴스 전달)
+        // Google 사용자: 비밀번호 기반 지갑으로 서명
         if (userType === 'google' && signature && typeof signature.signMessage === 'function') {
             const bytesToSign = ethers.getBytes(userOpHash);
             const signed = await signature.signMessage(bytesToSign);
+            return signed;
+        }
+
+        // MetaMask 사용자: 서버 지갑으로 임시 서명 (테스트용)
+        if (userType === 'metamask') {
+            console.log('MetaMask 사용자 - 서버 지갑으로 서명');
+            const bytesToSign = ethers.getBytes(userOpHash);
+            const signed = await serverWallet.signMessage(bytesToSign);
+            console.log('서버 지갑 서명 완료:', signed);
             return signed;
         }
 
@@ -1209,6 +1217,70 @@ const getAllListings = async () => {
     }
 };
 
+// Smart Account 주소를 직접 사용하는 리스팅 함수
+const listOnMarketplaceWithSmartAccount = async (smartAccountAddress, tokenId, price, transactionWallet = null, userType = 'google') => {
+    console.log('=== Smart Account로 직접 Listing 시작 ===');
+    console.log('smartAccountAddress:', smartAccountAddress);
+    console.log('tokenId:', tokenId);
+    console.log('price:', price);
+    
+    const sa = smartAccountAddress;
+    
+    // NFT 소유권 미리 확인
+    try {
+        const owner = await artworkNFT.ownerOf(tokenId);
+        console.log('NFT 소유자:', owner);
+        console.log('Smart Account와 일치:', owner.toLowerCase() === sa.toLowerCase());
+        
+        if (owner.toLowerCase() !== sa.toLowerCase()) {
+            return { success: false, error: 'NFT is not owned by Smart Account' };
+        }
+    } catch (error) {
+        console.error('NFT 소유권 확인 실패:', error);
+        return { success: false, error: 'Failed to verify NFT ownership' };
+    }
+    
+    const priceUnits = ethers.parseUnits(String(price), 6);
+    
+    // 현재 승인 상태 확인
+    const isApproved = await artworkNFT.isApprovedForAll(sa, MARKETPLACE_ADDRESS);
+    console.log(`=== 승인 상태 확인 ===`);
+    console.log(`Smart Account: ${sa}`);
+    console.log(`Marketplace: ${MARKETPLACE_ADDRESS}`);
+    console.log(`현재 승인 상태: ${isApproved}`);
+    
+    let callData;
+    
+    if (isApproved) {
+        console.log(`이미 승인되어 있음 - list만 실행`);
+        // 이미 승인되어 있으면 list만 실행
+        const listData = await marketplace.list.populateTransaction(tokenId, priceUnits);
+        callData = encodeExecute(MARKETPLACE_ADDRESS, 0, listData.data);
+    } else {
+        console.log(`승인 필요 - setApprovalForAll + list 실행`);
+        // 승인이 필요하면 setApprovalForAll + list 실행
+        const approveData = await artworkNFT.setApprovalForAll.populateTransaction(MARKETPLACE_ADDRESS, true);
+        const approveCallData = encodeExecute(ARTWORK_NFT_ADDRESS, 0, approveData.data);
+        console.log(`setApprovalForAll encodeExecute 결과:`, approveCallData);
+        
+        const listData = await marketplace.list.populateTransaction(tokenId, priceUnits);
+        const listCallData = encodeExecute(MARKETPLACE_ADDRESS, 0, listData.data);
+        console.log(`list encodeExecute 결과:`, listCallData);
+        
+        // 두 개의 호출을 배치로 실행
+        callData = encodeExecuteBatch(
+            [ARTWORK_NFT_ADDRESS, MARKETPLACE_ADDRESS],
+            [0, 0],
+            [approveData.data, listData.data]
+        );
+    }
+    
+    console.log(`최종 callData: ${callData}`);
+    
+    const result = await sendUserOpFromSmartAccount(sa, callData, transactionWallet, userType);
+    return result;
+};
+
 // NFT 구매
 const buyNFT = async (buyerAddress, tokenId, transactionWallet = null, userType = 'google') => {
     try {
@@ -1385,5 +1457,6 @@ module.exports = {
     getEthBalance,
     getAllListings,
     buyNFT,
-    createUserOperationForMinting
+    createUserOperationForMinting,
+    listOnMarketplaceWithSmartAccount
 };

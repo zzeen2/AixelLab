@@ -745,6 +745,77 @@ router.get('/user/pending-mints', async (req, res) => {
     }
 });
 
+// DB 상태 확인용 디버깅 엔드포인트
+router.get('/debug/db-status', async (req, res) => {
+    try {
+        console.log('=== DB 상태 확인 시작 ===');
+        
+        // 1. 전체 Artwork 수 확인
+        const totalArtworks = await db.Artwork.count();
+        console.log('전체 Artwork 수:', totalArtworks);
+        
+        // 2. status별 Artwork 수 확인
+        const statusCounts = await db.Artwork.findAll({
+            attributes: [
+                'status',
+                [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'count']
+            ],
+            group: ['status']
+        });
+        console.log('Status별 Artwork 수:', statusCounts.map(s => ({ status: s.status, count: s.dataValues.count })));
+        
+        // 3. minted 상태인 Artwork 상세 확인
+        const mintedArtworks = await db.Artwork.findAll({
+            where: { status: 'minted' },
+            include: [
+                {
+                    model: db.User,
+                    as: 'User',
+                    attributes: ['id', 'display_name', 'wallet_address']
+                }
+            ],
+            limit: 5
+        });
+        
+        console.log('Minted Artwork 상세 (최대 5개):', mintedArtworks.map(art => ({
+            id: art.id,
+            title: art.title,
+            status: art.status,
+            token_id: art.token_id,
+            user_id_fk: art.user_id_fk,
+            User: art.User ? {
+                id: art.User.id,
+                display_name: art.User.display_name,
+                wallet_address: art.User.wallet_address
+            } : 'User 없음'
+        })));
+        
+        // 4. User 모델 확인
+        const totalUsers = await db.User.count();
+        console.log('전체 User 수:', totalUsers);
+        
+        res.json({
+            success: true,
+            totalArtworks,
+            statusCounts: statusCounts.map(s => ({ status: s.status, count: s.dataValues.count })),
+            mintedArtworksCount: mintedArtworks.length,
+            mintedArtworksSample: mintedArtworks.map(art => ({
+                id: art.id,
+                title: art.title,
+                status: art.status,
+                token_id: art.token_id,
+                user_id_fk: art.user_id_fk,
+                hasUser: !!art.User
+            })),
+            totalUsers
+        });
+        
+    } catch (error) {
+        console.error('DB 상태 확인 오류:', error);
+        res.status(500).json({ error: error.message });
+    }
+});
+
 // NFT 확인 API
 router.get('/nft/:tokenId', async (req, res) => {
     try {

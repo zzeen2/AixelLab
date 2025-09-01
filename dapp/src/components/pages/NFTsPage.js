@@ -181,6 +181,18 @@ const GridContainer = styled.div`
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 24px;
+  
+  @keyframes pulse {
+    0% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.5;
+    }
+    100% {
+      opacity: 1;
+    }
+  }
 `;
 
 // NFT 카드
@@ -315,13 +327,14 @@ const EmptyText = styled.p`
 
 const NFTsPage = () => {
   // 실제 데이터 (빈 배열로 시작)
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [nfts, setNfts] = useState([]);
+  const [filteredNFTs, setFilteredNFTs] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
-  const [sortBy, setSortBy] = useState('recent');
+  const [sortBy, setSortBy] = useState('latest');
   const [selectedCategories, setSelectedCategories] = useState([]);
   const [priceRange, setPriceRange] = useState({ min: '', max: '' });
-  const [filteredNFTs, setFilteredNFTs] = useState([]);
-  const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
 
   const categories = [
@@ -380,32 +393,41 @@ const NFTsPage = () => {
     const fetchNFTs = async () => {
       try {
         setLoading(true);
+        setError(null);
         
-        // Marketplace에서 리스팅된 NFT들 가져오기
-        const listingsResponse = await getAllListings();
-        console.log('Marketplace Listings Response:', listingsResponse);
+        // 백엔드에서 직접 민팅된 NFT 목록 가져오기
+        const response = await fetch('http://localhost:4000/voting/minted-nfts', {
+          credentials: 'include'
+        });
         
-        if (listingsResponse.success && listingsResponse.listings && listingsResponse.listings.length > 0) {
-          const nftData = listingsResponse.listings.map(listing => ({
-            id: listing.tokenId,
-            title: `NFT #${listing.tokenId}`,
-            price: `${listing.priceFormatted} AXC`,
-            priceUnits: listing.price,
-            image: '🎨', // 기본 이미지
-            creator: listing.seller,
-            tokenId: listing.tokenId,
-            seller: listing.seller,
-            isListed: true
+        if (response.ok) {
+          const mintedNFTs = await response.json();
+          console.log('민팅된 NFT들:', mintedNFTs);
+          
+          // NFT 데이터 변환
+          const nftData = mintedNFTs.map(nft => ({
+            id: nft.id,
+            title: nft.title,
+            price: 'Not Listed', // 기본값
+            priceUnits: '0',
+            image: nft.image_url || '🎨',
+            creator: nft.artist_name || 'Unknown',
+            tokenId: nft.token_id,
+            seller: null,
+            isListed: false,
+            status: nft.status,
+            createdAt: nft.created_at,
+            description: nft.description
           }));
+          
           setNfts(nftData);
           setFilteredNFTs(nftData);
         } else {
-          console.log('No active listings found');
-          setNfts([]);
-          setFilteredNFTs([]);
+          throw new Error('NFT 데이터를 가져오는데 실패했습니다');
         }
       } catch (error) {
-        console.error('Failed to fetch listings:', error);
+        console.error('Failed to fetch NFTs:', error);
+        setError(error.message || 'NFT 데이터를 불러오는데 실패했습니다');
         setNfts([]);
         setFilteredNFTs([]);
       } finally {
@@ -452,6 +474,48 @@ const NFTsPage = () => {
 
     setFilteredNFTs(filtered);
   }, [searchTerm, sortBy, selectedCategories, priceRange]);
+
+  // 스켈레톤 로딩 컴포넌트
+  const LoadingSkeleton = () => (
+    <GridContainer>
+      {[...Array(8)].map((_, index) => (
+        <div key={index} style={{
+          width: '100%',
+          aspectRatio: '1',
+          background: 'rgba(255, 255, 255, 0.05)',
+          borderRadius: '16px',
+          animation: 'pulse 1.5s ease-in-out infinite'
+        }} />
+      ))}
+    </GridContainer>
+  );
+
+  // 에러 상태 컴포넌트
+  const ErrorState = () => (
+    <div style={{
+      textAlign: 'center',
+      padding: '60px 20px',
+      color: 'rgba(255, 255, 255, 0.7)'
+    }}>
+      <div style={{ fontSize: '48px', marginBottom: '16px' }}>⚠️</div>
+      <h3>데이터를 불러오는데 실패했습니다</h3>
+      <p>잠시 후 다시 시도해주세요.</p>
+      <button 
+        onClick={() => window.location.reload()}
+        style={{
+          marginTop: '16px',
+          padding: '12px 24px',
+          background: '#8b5cf6',
+          border: 'none',
+          borderRadius: '8px',
+          color: 'white',
+          cursor: 'pointer'
+        }}
+      >
+        새로고침
+      </button>
+    </div>
+  );
 
   return (
     <MainTemplate>
@@ -535,6 +599,8 @@ const NFTsPage = () => {
               <LoadingContainer>
                 Loading NFTs...
               </LoadingContainer>
+            ) : error ? (
+              <ErrorState />
             ) : filteredNFTs.length === 0 ? (
               <EmptyContainer>
                 <EmptyTitle>No NFTs found</EmptyTitle>
