@@ -28,6 +28,11 @@ const ModalContainer = styled.div`
   overflow-y: auto;
   position: relative;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+  
+  /* 스크롤바 숨기기 */
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* IE and Edge */
+  &::-webkit-scrollbar { display: none; } /* Chrome, Safari, Opera */
 `;
 
 const ModalHeader = styled.div`
@@ -112,7 +117,7 @@ const InfoSection = styled.div`
 `;
 
 const InfoCard = styled.div`
-  background: rgba(255, 255, 255, 0.02);
+  background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 16px;
   padding: 24px;
@@ -256,7 +261,7 @@ const ProgressBar = styled.div`
 
 const ProgressFill = styled.div`
   height: 100%;
-  background: linear-gradient(135deg, #8b5cf6, #ec4899);
+  background: linear-gradient(90deg, #8b5cf6, #ec4899);
   width: ${props => props.percentage}%;
   transition: width 0.3s ease;
 `;
@@ -372,27 +377,47 @@ const VoteDetailPage = ({ isModal = false, onClose, voteId }) => {
         setLoading(true);
         const response = await getVoteDetail(id);
         if (response) {
-          setVote(response);
-          
+          // 백엔드 Proposal 응답을 화면용 뷰모델로 매핑
+          const proposal = response;
+          const votes = Array.isArray(proposal.votes) ? proposal.votes : [];
+          const votesFor = votes.filter(v => v.vote_type === 'for').length;
+          const votesAgainst = votes.filter(v => v.vote_type === 'against').length;
+          const totalVotes = votesFor + votesAgainst;
+          const minVotes = proposal.min_votes ?? 10;
+
+          const vm = {
+            id: proposal.id,
+            title: proposal.artwork?.title || 'Untitled',
+            description: proposal.artwork?.description || '',
+            imageUrl: proposal.artwork?.image_ipfs_uri || '',
+            artistName: proposal.artwork?.User?.display_name || 'Unknown Artist',
+            artistAddress: proposal.artwork?.User?.wallet_address || '',
+            votesFor,
+            votesAgainst,
+            totalVotes,
+            minVotes,
+            startAt: proposal.start_at,
+            endAt: proposal.end_at,
+            userVote: proposal.userVote || null
+          };
+
+          setVote(vm);
           // 로그인 상태에 따라 사용자 투표 여부 확인
-          if (response.userVote) {
+          if (proposal.userVote) {
             setIsLoggedIn(true);
-            setUserVote(response.userVote);
+            setUserVote(proposal.userVote);
           } else {
             // localStorage에서 투표 상태 확인 (사용자별 키)
             const userInfo = JSON.parse(localStorage.getItem('userInfo') || '{}');
             const uid = userInfo?.id || 'anon';
             const savedVote = localStorage.getItem(`vote_${id}_user_${uid}`);
-            if (savedVote) {
-              setUserVote(savedVote);
-            } else {
-              setUserVote(null);
-            }
+            setUserVote(savedVote || null);
           }
-          
+
           // 디버깅용 로그
           const dbgUser = JSON.parse(localStorage.getItem('userInfo') || '{}');
-          console.log('Loaded vote detail - userVote:', response.userVote, 'savedVote:', localStorage.getItem(`vote_${id}_user_${dbgUser?.id || 'anon'}`));
+          console.log('Loaded vote detail - vm:', vm);
+          console.log('Loaded vote detail - savedVote:', localStorage.getItem(`vote_${id}_user_${dbgUser?.id || 'anon'}`));
         }
       } catch (error) {
         console.error('Error loading vote detail:', error);
@@ -403,22 +428,33 @@ const VoteDetailPage = ({ isModal = false, onClose, voteId }) => {
     fetchVoteDetail();
   }, [id]);
 
+  // 로그인 상태를 서버에서 확인해 정확히 반영
+  useEffect(() => {
+    (async () => {
+      try {
+        const me = await getCurrentUser();
+        setIsLoggedIn(!!me?.success && !!me?.user);
+      } catch {}
+    })();
+  }, []);
+
   const handleVote = async (voteType) => {
     try {
-      // 로그인 상태 재확인
-      if (!isLoggedIn) {
+      // 서버에서 로그인 상태 재확인
+      const me = await getCurrentUser();
+      if (!me?.success || !me?.user) {
         alert('Login required');
+        setIsLoggedIn(false);
         return;
       }
-      
+      setIsLoggedIn(true);
+
       await submitVote(id, voteType);
       setUserVote(voteType);
-      
       // localStorage에 투표 상태 저장 (사용자별 키)
       const userInfo = JSON.parse(localStorage.getItem('userInfo') || '{}');
       const uid = userInfo?.id || 'anon';
       localStorage.setItem(`vote_${id}_user_${uid}`, voteType);
-      
       // 투표 후 즉시 상태 업데이트
       setVote(prevVote => ({
         ...prevVote,
