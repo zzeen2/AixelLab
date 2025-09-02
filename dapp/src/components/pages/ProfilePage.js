@@ -726,7 +726,14 @@ const ProfilePage = () => {
                     return artworks.filter(a => ['pending', 'approved'].includes(a.status));
                 }
             case 'mynfts':
-                return artworks.filter(a => a.status === 'minted' && (!!a.owner_address ? a.owner_address?.toLowerCase() === userInfo?.wallet_address?.toLowerCase() : true));
+                const currentWallet = (userInfo?.wallet_address || '').toLowerCase();
+                const currentUserId = userInfo?.id;
+                return artworks.filter(a => {
+                    if (a.status !== 'minted') return false;
+                    const ownerMatch = a.owner_address ? a.owner_address.toLowerCase() === currentWallet : false;
+                    const creatorMatch = typeof a.user_id_fk === 'number' && typeof currentUserId === 'number' ? a.user_id_fk === currentUserId : false;
+                    return ownerMatch || creatorMatch;
+                });
             case 'onSale':
                 const onSaleArtworks = artworks.filter(a => {
                     const isMinted = a.status === 'minted';
