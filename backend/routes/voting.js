@@ -117,14 +117,13 @@ router.post('/:id/vote', async (req, res) => {
             return res.status(403).json({ error: 'You cannot vote on your own artwork' });
         }
 
-        // 중복 투표 확인
+        // 중복 투표 확인 (현재 로그인 사용자 기준)
         const existingVote = await db.Vote.findOne({
             where: {
                 proposal_id_fk: proposalId,
                 voter_user_id_fk: currentUser.userId
             }
         });
-
         if (existingVote) {
             return res.status(400).json({ error: '이미 투표한 제안입니다.' });
         }
@@ -136,22 +135,31 @@ router.post('/:id/vote', async (req, res) => {
             vote_type: voteType
         });
 
-        // 투표 임계값 확인
+        // 투표 임계값 확인 및 상태 동시 갱신(멱등)
         const thresholdResult = await checkVoteThreshold(proposalId);
-        if (thresholdResult.readyForMinting) {
-            // 작품 상태를 민팅 준비 상태로 변경
-            const p = await db.Proposal.findByPk(proposalId, {
-                include: [{ model: db.Artwork, as: 'artwork' }]
-            });
-            if (p && p.artwork && p.artwork.status === 'pending') {
-                await p.artwork.update({ status: 'approved' });
+        if (thresholdResult && thresholdResult.readyForMinting) {
+            const p = await db.Proposal.findByPk(proposalId, { include: [{ model: db.Artwork, as: 'artwork' }] });
+            if (p) {
+                // Proposal 승인 갱신(멱등)
+                if (p.status === 'active') {
+                    await p.update({
+                        status: 'approved',
+                        result_approved: true,
+                        result_votes_for: thresholdResult.voteCount,
+                        result_total_votes: (p.result_total_votes || 0) + 1
+                    });
+                }
+                // Artwork 승인 갱신(멱등)
+                if (p.artwork && p.artwork.status === 'pending') {
+                    await p.artwork.update({ status: 'approved' });
+                }
             }
         }
 
-        res.json({ success: true, message: 'Vote recorded successfully' });
+        return res.json({ success: true, message: 'Vote recorded successfully' });
     } catch (error) {
         console.error(error);
-        res.status(500).json({ error: 'Failed to record vote' });
+        return res.status(500).json({ error: 'Failed to record vote' });
     }
 });
 
@@ -841,73 +849,7 @@ router.get('/nft/:tokenId', async (req, res) => {
     }
 });
 
-// UserOperation 생성 API
-router.post('/:id/create-userop', async (req, res) => {
-    try {
-        const currentUser = await getCurrentUser(req);
-        if (!currentUser) {
-            return res.status(401).json({ error: 'Authentication required' });
-        }
 
-        const proposalId = req.params.id;
-        console.log(`Creating UserOperation for proposal ${proposalId} by user ${currentUser.userId}`);
-
-        // 프로포절 조회
-        const proposal = await db.Proposal.findByPk(proposalId, {
-            include: [
-                {
-                    model: db.Artwork,
-                    as: 'artwork',
-                    include: [
-                        {
-                            model: db.User,
-                            as: 'User'
-                        }
-                    ]
-                }
-            ]
-        });
-
-        if (!proposal) {
-            return res.status(404).json({ error: 'Proposal not found' });
-        }
-
-        // 작가 지갑 주소 가져오기
-        const artistWalletAddress = await getArtistWalletAddress(proposal.artwork.User);
-        if (!artistWalletAddress) {
-            return res.status(400).json({ error: 'Artist wallet address not found' });
-        }
-
-        // UserOperation 생성
-        const userOpResult = await contractManager.createUserOperationForMinting(
-            proposalId,
-            artistWalletAddress,
-            proposal.artwork.title,
-            proposal.artwork.description,
-            proposal.artwork.image_ipfs_uri
-        );
-
-        if (userOpResult.success) {
-            res.json({
-                success: true,
-                userOp: userOpResult.userOp,
-                userOpHash: userOpResult.userOpHash
-            });
-        } else {
-            res.status(400).json({
-                success: false,
-                error: userOpResult.error
-            });
-        }
-
-    } catch (error) {
-        console.error('Error creating UserOperation:', error);
-        res.status(500).json({
-            success: false,
-            error: 'Internal server error'
-        });
-    }
-});
 
 // 작가 지갑 주소 가져오기
 const getArtistWalletAddress = async (user) => {

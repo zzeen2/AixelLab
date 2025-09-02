@@ -3,10 +3,10 @@ import styled from 'styled-components';
 import { useNavigate, useLocation } from 'react-router-dom';
 import MainTemplate from '../templates/MainTemplate';
 import UserAvatar from '../atoms/ui/UserAvatar';
-import { getUserArtworks, getUserStats, getMintedNFTs } from '../../api/user';
+import { getUserArtworks, getUserStats, getUserNFTs } from '../../api/user';
 import { getWalletStatus, createWallet } from '../../api/auth';
 import { getPendingMints, executeMinting } from '../../api/voting';
-import { getListing, getNFTOwner } from '../../api/marketplace';
+import { getAllListings } from '../../api/marketplace';
 
 
 const Header = styled.div`
@@ -726,13 +726,17 @@ const ProfilePage = () => {
                     return artworks.filter(a => ['pending', 'approved'].includes(a.status));
                 }
             case 'mynfts':
+                // 사용자 정보가 없으면 My NFTs는 표시하지 않음
+                if (!userInfo || !userInfo.id) return [];
                 const currentWallet = (userInfo?.wallet_address || '').toLowerCase();
                 const currentUserId = userInfo?.id;
+                // 오직 내 artworks 목록을 기준으로 필터 (전역 mintedNFTs 병합 제거)
                 return artworks.filter(a => {
                     if (a.status !== 'minted') return false;
-                    const ownerMatch = a.owner_address ? a.owner_address.toLowerCase() === currentWallet : false;
+                    const owner = (a.owner_address || '').toLowerCase();
+                    const ownerMatchEOA = owner && owner === currentWallet;
                     const creatorMatch = typeof a.user_id_fk === 'number' && typeof currentUserId === 'number' ? a.user_id_fk === currentUserId : false;
-                    return ownerMatch || creatorMatch;
+                    return ownerMatchEOA || creatorMatch;
                 });
             case 'onSale':
                 const onSaleArtworks = artworks.filter(a => {
@@ -761,8 +765,8 @@ const ProfilePage = () => {
     // 탭 카운트 미리 계산
     const tabCounts = {
         all: artworks.length,
-                    myartworks: artworks.filter(a => ['pending', 'approved'].includes(a.status) && !a.is_purchased).length, // pending과 approved 작품만
-        mynfts: mintedNFTs.length, // 소유한 모든 NFT (생성한 것 + 구매한 것)
+        myartworks: artworks.filter(a => ['pending', 'approved'].includes(a.status) && !a.is_purchased).length,
+        mynfts: mintedNFTs.length,
         onSale: artworks.filter(a => a.status === 'minted' && a.token_id != null && typeof a.token_id === 'number' && listingByToken[a.token_id]?.active).length,
         rejected: artworks.filter(a => a.status === 'failed').length
     };
@@ -791,137 +795,50 @@ const ProfilePage = () => {
 
     // 민팅된 tokenId의 리스팅 정보 수집 (On Sale 탭 사용)
     useEffect(() => {
-        const mintedWithToken = artworks.filter(a => a.status === 'minted' && a.token_id != null && typeof a.token_id === 'number');
-        console.log('ProfilePage - mintedWithToken:', mintedWithToken);
-        if (!mintedWithToken.length) {
-            setListingByToken({});
-            return;
-        }
-        let cancelled = false;
         (async () => {
             try {
-                // 요청을 순차적으로 처리하여 RPC 부하 감소
-                const map = {};
-                
-                for (let i = 0; i < mintedWithToken.length; i++) {
-                    if (cancelled) return;
-                    
-                    const tk = mintedWithToken[i].token_id;
-                    
-                    try {
-                        // 각 요청 사이에 1초 지연 (RPC 제한 회피)
-                        if (i > 0) await new Promise(resolve => setTimeout(resolve, 1000));
-                        
-                        // listing 정보만 조회 (RPC 부하 감소)
-                        let listingResult = null;
-                        
-                        // listing 정보 조회 (최대 3회 재시도)
-                        for (let retry = 0; retry < 3; retry++) {
-                            try {
-                                listingResult = await getListing(tk);
-                                break;
-                            } catch (error) {
-                                if (retry < 2) {
-                                    console.log(`ProfilePage - Retrying listing for token ${tk}, attempt ${retry + 1}`);
-                                    await new Promise(resolve => setTimeout(resolve, 2000 * (retry + 1)));
-                                } else {
-                                    console.error(`ProfilePage - Failed to get listing for token ${tk} after 3 retries:`, error);
-                                    break;
-                                }
-                            }
+                const res = await getAllListings();
+                if (res?.success && Array.isArray(res.listings)) {
+                    const map = {};
+                    for (const l of res.listings) {
+                        if (l && typeof l.tokenId === 'number') {
+                            map[l.tokenId] = l;
                         }
-                        
-                        console.log(`ProfilePage - getListing for token ${tk}:`, listingResult);
-                        
-                        if (listingResult?.success) {
-                            map[tk] = listingResult.listing;
-                            console.log(`ProfilePage - token ${tk} listing active:`, listingResult.listing.active);
-                            console.log(`ProfilePage - token ${tk} listing seller:`, listingResult.listing.seller);
-                            console.log(`ProfilePage - token ${tk} listing price:`, listingResult.listing.price);
-                            
-                            // NFT 소유권 확인
-                            try {
-                                const ownerResult = await getNFTOwner(tk);
-                                if (ownerResult?.success) {
-                                    console.log(`ProfilePage - token ${tk} owner:`, ownerResult.owner);
-                                    console.log(`ProfilePage - token ${tk} Smart Account:`, '0x218d167FA0C1a54136dFCA003aD5B3871EC55427');
-                                    console.log(`ProfilePage - token ${tk} owner matches Smart Account:`, ownerResult.owner.toLowerCase() === '0x218d167FA0C1a54136dFCA003aD5B3871EC55427'.toLowerCase());
-                                }
-                            } catch (ownerError) {
-                                console.error(`ProfilePage - Error getting owner for token ${tk}:`, ownerError);
-                            }
-                        } else {
-                            console.log(`ProfilePage - token ${tk} listing failed:`, listingResult);
-                        }
-                    } catch (error) {
-                        console.error(`ProfilePage - Error fetching data for token ${tk}:`, error);
                     }
+                    setListingByToken(map);
+                } else {
+                    setListingByToken({});
                 }
-                
-                if (!cancelled) {
-                console.log('ProfilePage - listingByToken map:', map);
-                setListingByToken(map);
-                }
-            } catch (error) {
-                console.error('ProfilePage - Error in listing fetch:', error);
-                if (!cancelled) setListingByToken({});
+            } catch (e) {
+                console.error('ProfilePage - getAllListings failed:', e);
+                setListingByToken({});
             }
         })();
-        return () => { cancelled = true; };
-    }, [artworks]);
+    }, [artworks.length]);
 
     // refresh 파라미터가 있을 때 listing 정보 새로고침
     useEffect(() => {
         const urlParams = new URLSearchParams(location.search);
         const refreshParam = urlParams.get('refresh');
-        
-        if (refreshParam === 'true' && artworks.length > 0) {
-            // 10초 후 새로고침 (블록체인 반영 시간 고려)
-            setTimeout(() => {
-                const mintedWithToken = artworks.filter(a => a.status === 'minted' && a.token_id != null && typeof a.token_id === 'number');
-                if (mintedWithToken.length > 0) {
-                    (async () => {
-                        try {
-                            const map = {};
-                            for (let i = 0; i < mintedWithToken.length; i++) {
-                                const tk = mintedWithToken[i].token_id;
-                                
-                                // 각 요청 사이에 1초 지연 (RPC 제한 회피)
-                                if (i > 0) await new Promise(resolve => setTimeout(resolve, 1000));
-                                
-                                try {
-                                    // 재시도 로직 추가
-                                    let result = null;
-                                    for (let retry = 0; retry < 3; retry++) {
-                                        try {
-                                            result = await getListing(tk);
-                                            break;
-                                        } catch (error) {
-                                            if (retry < 2) {
-                                                console.log(`Refresh - Retrying listing for token ${tk}, attempt ${retry + 1}`);
-                                                await new Promise(resolve => setTimeout(resolve, 2000 * (retry + 1)));
-                                            } else {
-                                                throw error;
-                                            }
-                                        }
-                                    }
-                                    
-                                    if (result?.success) {
-                                        map[tk] = result.listing;
-                                    }
-                                } catch (error) {
-                                    console.error(`Refresh - Error fetching listing for token ${tk}:`, error);
-                                }
+        if (refreshParam === 'true') {
+            setTimeout(async () => {
+                try {
+                    const res = await getAllListings();
+                    if (res?.success && Array.isArray(res.listings)) {
+                        const map = {};
+                        for (const l of res.listings) {
+                            if (l && typeof l.tokenId === 'number') {
+                                map[l.tokenId] = l;
                             }
-                            setListingByToken(prev => ({ ...prev, ...map }));
-                        } catch (error) {
-                            console.error('Listing 정보 새로고침 실패:', error);
                         }
-                    })();
+                        setListingByToken(map);
+                    }
+                } catch (e) {
+                    console.error('Refresh - getAllListings failed:', e);
                 }
-            }, 3000);
+            }, 1500);
         }
-    }, [location.search, artworks]);
+    }, [location.search]);
 
     // 민팅 대기 목록 조회
     const fetchPendingMints = async () => {
@@ -935,16 +852,16 @@ const ProfilePage = () => {
         }
     };
 
-    // 민팅된 NFT 목록 조회 (DB에서 가져오기)
+    // 내 NFT 목록 조회 (서버에서 내 것만)
     const fetchMintedNFTs = async () => {
         try {
-            const response = await getMintedNFTs();
+            const response = await getUserNFTs();
             if (response.success) {
-                console.log('DB에서 가져온 NFT 목록:', response.minted_nfts);
+                console.log('내 NFT 목록:', response.minted_nfts);
                 setMintedNFTs(response.minted_nfts || []);
             }
         } catch (error) {
-            console.error('민팅된 NFT 조회 실패:', error);
+            console.error('내 NFT 조회 실패:', error);
         }
     };
 
@@ -1054,86 +971,38 @@ const ProfilePage = () => {
     useEffect(() => {
         const fetchUserData = async () => {
             try {
-                const userInfo = localStorage.getItem('userInfo');
-                if (userInfo) {
-                    setUserInfo(JSON.parse(userInfo));
-                    if (JSON.parse(userInfo).login_type === 'google') {
-                        const wallet = await fetchWalletStatus();
-                        // Smart Account 및 AXC 잔액 조회 (응답값 기준)
-                        const eoa = JSON.parse(userInfo).eoa_address || wallet?.eoaAddress;
-                        if (eoa) {
-                            try {
-                        // Smart Account 주소 강제 업데이트
-                        // const saRes = await getSmartAccount(eoa); // 이 부분은 제거됨
-                        // if (saRes.success) {
-                        //     setSmartAccount(saRes.smartAccount);
-                        //     console.log('Smart Account 업데이트됨:', saRes.smartAccount);
-                            
-                        //     // AXC 잔액 조회
-                        //     const balRes = await getAxcBalance(saRes.smartAccount);
-                        //     if (balRes.success) {
-                        //         setAxcBalance(Number(balRes.balance).toFixed(2));
-                        //         console.log('AXC 잔액 업데이트됨:', balRes.balance);
-                        //     }
-                        // } else {
-                        //     // 예측 모드로 폴백
-                                // const saPred = await getSmartAccountPredict(eoa); // 이 부분은 제거됨
-                                // if (saPred.success) {
-                                //     setSmartAccount(saPred.smartAccount);
-                                //     if (saPred.deployed) {
-                                //         const balRes = await getAxcBalance(saPred.smartAccount);
-                                //         if (balRes.success) setAxcBalance(Number(balRes.balance).toFixed(2));
-                                //     } else {
-                                //         setAxcBalance('0.00');
-                                //     }
-                                // }
-                                // }
-                            } catch (e) {
-                                console.log('AXC balance fetch failed');
-                            }
-                        }
-                    }
-                }
+                const saved = localStorage.getItem('userInfo');
+                if (saved) setUserInfo(JSON.parse(saved));
 
-                try {
-                    const artworksResponse = await getUserArtworks();
-                    if (artworksResponse.success) {
-                        setArtworks(artworksResponse.artworks);
-                    }
-                } catch (error) {
-                    console.error('작품 조회 실패:', error);
+                // 초기 API 병렬 요청
+                const [artworksResponse, statsResponse, pendingRes, myNftsRes] = await Promise.allSettled([
+                    getUserArtworks(),
+                    getUserStats(),
+                    getPendingMints(),
+                    fetchMintedNFTs()
+                ]);
+
+                if (artworksResponse.status === 'fulfilled' && artworksResponse.value?.success) {
+                    setArtworks(artworksResponse.value.artworks);
+                } else {
                     setArtworks([]);
                 }
 
-                try {
-                    const statsResponse = await getUserStats();
-                    if (statsResponse.success) {
-                        setStats({
-                            axc: "0.00", // axcBalance || "0.00", // axcBalance 제거
-                            artworks: statsResponse.stats.total_artworks.toString(),
-                            approved: statsResponse.stats.approved_artworks.toString()
-                        });
-                    }
-                } catch (error) {
-                    console.error('통계 조회 실패:', error);
+                if (statsResponse.status === 'fulfilled' && statsResponse.value?.success) {
                     setStats({
-                        axc: "0.00", // axcBalance || "0.00", // axcBalance 제거
-                         artworks: "0",
-                         approved: "0"
+                        axc: "0.00",
+                        artworks: statsResponse.value.stats.total_artworks.toString(),
+                        approved: statsResponse.value.stats.approved_artworks.toString()
                     });
+                } else {
+                    setStats({ axc: "0.00", artworks: "0", approved: "0" });
                 }
 
-                try {
-                    await fetchPendingMints();
-                } catch (error) {
-                    console.error('민팅 대기 목록 조회 실패:', error);
+                if (pendingRes.status === 'fulfilled' && pendingRes.value?.success) {
+                    setPendingMints(pendingRes.value.pendingMints);
                 }
 
-                try {
-                    await fetchMintedNFTs();
-                } catch (error) {
-                    console.error('민팅된 NFT 조회 실패:', error);
-                }
+                // fetchMintedNFTs 내부에서 setMintedNFTs 처리
 
             } catch (error) {
                 console.error('사용자 정보 조회 실패:', error);
@@ -1144,6 +1013,12 @@ const ProfilePage = () => {
 
         fetchUserData();
     }, []);
+
+    const [smartAccountPred, setSmartAccountPred] = useState(null);
+
+useEffect(() => {
+    setSmartAccountPred(null); // 성능을 위해 예측 호출 제거
+}, [userInfo?.id, userInfo?.login_type]);
 
     if (loading) {
         return (
@@ -1178,18 +1053,19 @@ const ProfilePage = () => {
                                         
                                         {userInfo.login_type === 'google' ? (
                                             <WalletSection>
-                                                {walletStatus?.walletCreated ? (
+                                                {(walletStatus?.walletCreated || userInfo?.wallet_created || !!userInfo?.eoa_address) ? (
                                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                                                         <WalletAddress
                                                             onClick={() => {
-                                                                if (walletStatus.eoaAddress) {
-                                                                    navigator.clipboard.writeText(walletStatus.eoaAddress);
+                                                                const eoaAddr = walletStatus?.eoaAddress || userInfo?.eoa_address;
+                                                                if (eoaAddr) {
+                                                                    navigator.clipboard.writeText(eoaAddr);
                                                                     alert('주소가 복사되었습니다!');
                                                                 }
                                                             }}
                                                             title="클릭하여 전체 주소 복사"
                                                         >
-                                                            EOA: {walletStatus.eoaAddress || 'loading...'}
+                                                            EOA: {walletStatus?.eoaAddress || userInfo?.eoa_address || 'loading...'}
                                                         </WalletAddress>
                                                         {/* {smartAccount && ( // smartAccount 제거
                                                             <WalletAddress
@@ -1299,7 +1175,7 @@ const ProfilePage = () => {
                                 if (mintedWithToken.length > 0) {
                                     (async () => {
                                         try {
-                                            const results = await Promise.allSettled(mintedWithToken.map(a => getListing(a.token_id)));
+                                            const results = await Promise.allSettled([]);
                                             const map = {};
                                             results.forEach((r, idx) => {
                                                 const tk = mintedWithToken[idx].token_id;
@@ -1347,7 +1223,7 @@ const ProfilePage = () => {
                                         active={activeSubTab === 'created'}
                                         onClick={() => setActiveSubTab('created')}
                                     >
-                                        🎨 Created ({artworks.filter(a => a.status === 'minted' && !a.is_purchased).length})
+                                        🎨 Created ({mintedNFTs.filter(nft => !nft.is_purchased).length})
                                     </SubTabButton>
                                     <SubTabButton
                                         active={activeSubTab === 'purchased'}

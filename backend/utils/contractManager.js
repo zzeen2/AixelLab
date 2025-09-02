@@ -2,6 +2,11 @@ require('dotenv').config();
 const ethers = require('ethers');
 const path = require('path');
 const fs = require('fs');
+const db = require('../models');
+
+// 간단 캐시 (TTL)
+let __listingsCache = { data: null, updatedAt: 0 };
+const LISTINGS_TTL_MS = 15000; // 15s
 
 // 환경 변수에서 컨트랙트 주소들 가져오기
 const ENTRYPOINT_ADDRESS = process.env.ENTRYPOINT_ADDRESS;
@@ -33,6 +38,9 @@ console.log('AXC_ADDRESS:', AXC_ADDRESS);
 console.log('MARKETPLACE_ADDRESS:', MARKETPLACE_ADDRESS);
 
 let provider, serverWallet, artworkNFT, smartAccountFactory, global, axcToken, marketplace;
+
+// EOA → SmartAccount 캐시
+const smartAccountCache = new Map();
 
 const initialize = async () => {
     try {
@@ -81,6 +89,12 @@ const createGoogleUserAccount = async (eoaAddress) => {
             return { success: false, error: 'SmartAccountFactory not initialized' };
         }
 
+        const key = String(eoaAddress || '').toLowerCase();
+        if (smartAccountCache.has(key)) {
+            const cached = smartAccountCache.get(key);
+            return { success: true, accountAddress: cached, ownerAddress: eoaAddress };
+        }
+
         console.log('=== Smart Account 생성 시작 ===');
         console.log('EOA 주소:', eoaAddress);
         console.log('SmartAccountFactory 주소:', SMART_ACCOUNT_FACTORY_ADDRESS);
@@ -91,8 +105,6 @@ const createGoogleUserAccount = async (eoaAddress) => {
         console.log('사용할 Salt:', userSalt);
         
         try {
-            // JavaScript 방식으로 CREATE2 주소 계산
-            // SmartAccount bytecode를 artifacts에서 직접 로드
             const artifactsPath = path.join(__dirname, '../../contracts/artifacts/contracts');
             const smartAccountArtifact = JSON.parse(fs.readFileSync(path.join(artifactsPath, 'SmartAccount.sol/SmartAccount.json')));
             const creationCode = smartAccountArtifact.bytecode;
@@ -100,55 +112,38 @@ const createGoogleUserAccount = async (eoaAddress) => {
                 ["address", "address"], 
                 [eoaAddress, ENTRYPOINT_ADDRESS]
             );
-            
-            // initCode = creationCode + constructorArgs
-            const initCode = creationCode + constructorArgs.slice(2); // 0x 제거
+            const initCode = creationCode + constructorArgs.slice(2);
             const initCodeHash = ethers.keccak256(initCode);
-            
-            // CREATE2 주소 계산
             const create2Input = ethers.solidityPacked(
                 ["bytes1", "address", "bytes32", "bytes32"],
                 ["0xff", SMART_ACCOUNT_FACTORY_ADDRESS, userSalt, initCodeHash]
             );
             const predictedAddress = ethers.getAddress("0x" + ethers.keccak256(create2Input).slice(-40));
-            
             console.log('JavaScript로 예측된 Smart Account 주소:', predictedAddress);
             
-            // 예측된 주소가 Factory 주소와 같으면 에러
             if (predictedAddress.toLowerCase() === SMART_ACCOUNT_FACTORY_ADDRESS.toLowerCase()) {
                 throw new Error('예측된 주소가 Factory 주소와 같음 - CREATE2 계산 오류');
             }
             
-            // Smart Account가 이미 배포되었는지 확인
+            // 이미 배포 여부 확인
             const code = await provider.getCode(predictedAddress);
-            
             if (code === '0x') {
-                // Smart Account 배포
-                console.log('새로운 Smart Account 배포 중...');
+                console.log('Smart Account 미배포 → 배포 진행');
                 const tx = await smartAccountFactory.createAccount(eoaAddress, userSalt);
                 const receipt = await tx.wait();
                 console.log('Smart Account 배포 완료:', receipt.hash);
-                
-                // 배포 후 다시 주소 확인
-                const finalCode = await provider.getCode(predictedAddress);
-                console.log('배포 후 코드 확인:', finalCode !== '0x' ? '배포됨' : '배포 실패');
             } else {
                 console.log('Smart Account 이미 존재');
             }
             
-            // Smart Account 인스턴스 생성 및 owner 확인
+            // 캐시 저장 후 소유자 확인
+            smartAccountCache.set(key, predictedAddress);
             const smartAccount = new ethers.Contract(predictedAddress, global.SMART_ACCOUNT_ABI, provider);
             const actualOwner = await smartAccount.owner();
-            
             console.log('Smart Account 주소:', predictedAddress);
             console.log('Smart Account Owner:', actualOwner);
             console.log('예상 Owner:', eoaAddress);
-            console.log('Owner 일치:', actualOwner.toLowerCase() === eoaAddress.toLowerCase());
-            
-            // Owner가 일치하지 않으면 에러
-            if (actualOwner.toLowerCase() !== eoaAddress.toLowerCase()) {
-                throw new Error(`Owner 불일치: expected ${eoaAddress}, got ${actualOwner}`);
-            }
+            console.log('Owner 일치:', actualOwner.toLowerCase() === String(eoaAddress).toLowerCase());
             
             await addUserToPaymaster(predictedAddress);
             
@@ -1157,59 +1152,49 @@ const getEthBalance = async (address) => {
 const getAllListings = async () => {
     if (!marketplace) return { success: false, error: 'Marketplace not initialized' };
     try {
-        console.log('=== 모든 리스팅 조회 시작 ===');
-        
-        // 고정된 범위로 토큰 ID 검색 (1부터 100까지)
-        const maxTokenId = 100;
-        const activeListings = [];
-        
-        console.log(`토큰 ID 1부터 ${maxTokenId}까지 검색 중...`);
-        
-        // 각 토큰 ID에 대해 리스팅 상태 확인
-        for (let i = 1; i <= maxTokenId; i++) {
-            try {
-                const listing = await marketplace.listings(i);
-                if (listing.active) {
-                    console.log(`토큰 ${i} 활성 리스팅 발견:`, {
-                        seller: listing.seller,
-                        price: listing.price.toString()
-                    });
-                    
-                    // NFT 메타데이터도 함께 가져오기
-                    try {
-                        const tokenURI = await artworkNFT.tokenURI(i);
-                        const owner = await artworkNFT.ownerOf(i);
-                        
-                        activeListings.push({
-                            tokenId: i,
-                            seller: listing.seller,
-                            price: listing.price.toString(),
-                            priceFormatted: Number(ethers.formatUnits(listing.price, 6)), // AXC 단위로 변환
-                            active: listing.active,
-                            tokenURI,
-                            owner
-                        });
-                    } catch (metadataError) {
-                        console.log(`토큰 ${i} 메타데이터 조회 실패:`, metadataError.message);
-                        // 메타데이터 없어도 리스팅 정보는 추가
-                        activeListings.push({
-                            tokenId: i,
-                            seller: listing.seller,
-                            price: listing.price.toString(),
-                            priceFormatted: Number(ethers.formatUnits(listing.price, 6)),
-                            active: listing.active,
-                            tokenURI: null,
-                            owner: listing.seller
-                        });
-                    }
-                }
-            } catch (listingError) {
-                // 해당 토큰에 리스팅이 없으면 무시
-                continue;
-            }
+        // 캐시 사용
+        if (__listingsCache.data && Date.now() - __listingsCache.updatedAt < LISTINGS_TTL_MS) {
+            console.log('=== 모든 리스팅 조회 (캐시 사용) ===');
+            return { success: true, listings: __listingsCache.data };
         }
-        
+
+        console.log('=== 모든 리스팅 조회 시작 ===');
+
+        // DB에서 실제 민팅된 token_id 목록만 조회하여 스캔 범위 축소
+        const minted = await db.Artwork.findAll({
+            where: { status: 'minted' },
+            attributes: ['token_id'],
+            order: [['updatedAt', 'DESC']],
+            limit: 300
+        });
+        const tokenIds = minted
+            .map(r => Number(r.token_id))
+            .filter(tk => Number.isFinite(tk));
+
+        const uniqueTokenIds = Array.from(new Set(tokenIds));
+        console.log(`민팅된 토큰 후보 ${uniqueTokenIds.length}개만 검사합니다.`);
+
+        const activeListings = [];
+        for (const tk of uniqueTokenIds) {
+            try {
+                const listing = await marketplace.listings(tk);
+                if (listing.active) {
+                    activeListings.push({
+                        tokenId: tk,
+                        seller: listing.seller,
+                        price: listing.price.toString(),
+                        priceFormatted: Number(ethers.formatUnits(listing.price, 6)),
+                        active: true
+                    });
+                }
+            } catch {}
+        }
+
         console.log(`활성 리스팅 ${activeListings.length}개 발견`);
+
+        // 캐시 갱신
+        __listingsCache = { data: activeListings, updatedAt: Date.now() };
+
         return { success: true, listings: activeListings };
     } catch (e) {
         console.error('getAllListings error:', e);

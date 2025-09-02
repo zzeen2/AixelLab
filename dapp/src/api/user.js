@@ -42,6 +42,19 @@ export const getMintedNFTs = async () => {
     }
 };
 
+// 내 NFT 목록 조회 (내가 만든 + 내가 소유한)
+export const getUserNFTs = async () => {
+    try {
+        const response = await axios.get('http://localhost:4000/artwork/user/nfts', {
+            withCredentials: true
+        });
+        return response.data;
+    } catch (error) {
+        console.error('내 NFT 조회 실패:', error);
+        throw new Error('내 NFT 조회 실패');
+    }
+};
+
 // NFT 상세 정보 조회
 export const getNFTDetail = async (nftId) => {
     try {

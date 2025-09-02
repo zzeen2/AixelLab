@@ -656,6 +656,83 @@ router.get('/user/stats', isAuthenticated, async (req, res) => {
     }
 });
 
+// 사용자 NFT 목록 조회
+router.get('/user/nfts', isAuthenticated, async (req, res) => {
+    try {
+        const { user: currentUser, userId, loginType, error } = await getCurrentUser(req);
+        if (error) return res.status(401).json({ success: false, message: "사용자 정보를 찾을 수 없습니다" });
+
+        const baseAddress = (currentUser.eoa_address || currentUser.wallet_address || '').toLowerCase();
+        let smartAccountLower = (currentUser.smart_account_address || '').toLowerCase();
+
+        // 1) 예측 주소 우선 (배포/체인 조회 없이)
+        if (!smartAccountLower && baseAddress) {
+            try {
+                const cm = require('../utils/contractManager');
+                const pred = await cm.getPredictedSmartAccount(baseAddress);
+                if (pred?.success && pred.smartAccount) {
+                    smartAccountLower = String(pred.smartAccount).toLowerCase();
+                    // DB 캐시 (비차단)
+                    currentUser.update({ smart_account_address: pred.smartAccount }).catch(() => {});
+                }
+            } catch {}
+        }
+
+        // 내가 만든 민팅(즉시)
+        const createdMinted = await db.Artwork.findAll({
+            where: { user_id_fk: userId, status: 'minted' },
+            order: [['updatedAt', 'DESC']]
+        });
+
+        // 내가 소유한 구매 NFT(예측 주소 기반)
+        let purchasedMinted = [];
+        if (smartAccountLower) {
+            const { fn, col, where, Op } = require('sequelize');
+            purchasedMinted = await db.Artwork.findAll({
+                where: {
+                    status: 'minted',
+                    is_purchased: true,
+                    [Op.and]: [ where(fn('LOWER', col('owner_address')), smartAccountLower) ]
+                },
+                order: [['updatedAt', 'DESC']]
+            });
+        }
+
+        const normalize = (art) => ({
+            id: art.id,
+            title: art.title,
+            description: art.description,
+            image_url: art.image_ipfs_uri,
+            metadata_uri: art.metadata_ipfs_uri,
+            status: art.status,
+            token_id: art.token_id,
+            created_at: art.createdAt,
+            is_purchased: !!art.is_purchased,
+            owner_address: art.owner_address || null
+        });
+
+        const result = [
+            ...createdMinted.map(normalize),
+            ...purchasedMinted.map(normalize)
+        ];
+
+        // 2) 백그라운드 보정: 배포되어 있으면 예측주소 검증 및 오너 싱크(선택, 실패 무시)
+        (async () => {
+            try {
+                if (!smartAccountLower) return;
+                const cm = require('../utils/contractManager');
+                const recheck = await cm.getPredictedSmartAccount(baseAddress);
+                if (!recheck?.success) return;
+                // 필요시 ownerOf 비교해서 DB owner_address 보정 로직 추가 가능
+            } catch (e) {}
+        })();
+
+        return res.json({ success: true, minted_nfts: result, smartAccount: smartAccountLower || null });
+    } catch (error) {
+        console.error('내 NFT 조회 실패:', error);
+        return res.status(500).json({ success: false, message: '내 NFT 조회 실패' });
+    }
+});
 
 
 // NFT 상세 정보 조회

@@ -367,85 +367,41 @@ const VoteDetailPage = ({ isModal = false, onClose, voteId }) => {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
 
   useEffect(() => {
-    const initializePage = async () => {
-      await checkLoginStatus();
-      await loadVoteDetail();
-    };
-    initializePage();
-  }, [id]);
-
-  const checkLoginStatus = async () => {
-    try {
-      await getCurrentUser();
-      setIsLoggedIn(true);
-    } catch (error) {
-      setIsLoggedIn(false);
-    }
-  };
-
-  const loadVoteDetail = async () => {
-    try {
-      const response = await getVoteDetail(id);
-      console.log('Vote detail response:', response);
-      console.log('Response userVote:', response.userVote);
-      console.log('Response keys:', Object.keys(response));
-      
-      if (response) {
-        const votesFor = response.votes ? response.votes.filter(v => v.vote_type === 'for').length : 0;
-        const votesAgainst = response.votes ? response.votes.filter(v => v.vote_type === 'against').length : 0;
-        const initialPriceUnits = response.initial_price_units ?? null;
-        let initialPriceAxc = null;
-        if (initialPriceUnits !== null && initialPriceUnits !== undefined) {
-          const numUnits = typeof initialPriceUnits === 'string' ? Number(initialPriceUnits) : Number(initialPriceUnits);
-          if (!Number.isNaN(numUnits)) initialPriceAxc = (numUnits / 1e6).toFixed(2);
-        }
-        
-        const formattedVote = {
-          id: response.id,
-          title: response.artwork?.title || 'Untitled',
-          description: response.artwork?.description || '',
-          imageUrl: response.artwork?.image_ipfs_uri || '',
-          status: response.status,
-          startAt: response.start_at,
-          endAt: response.end_at,
-          minVotes: response.min_votes,
-          votesFor,
-          votesAgainst,
-          totalVotes: votesFor + votesAgainst,
-          nftMinted: response.nft_minted,
-          tokenId: response.nft_token_id,
-          transactionHash: response.nft_transaction_hash,
-          mintedAt: response.minted_at,
-          userVote: response.userVote,
-          artistAddress: response.artwork?.User?.wallet_address || '',
-          artistName: response.artwork?.User?.display_name || response.artwork?.User?.username || 'Unknown Artist',
-          initialPriceAxc
-        };
-        
-        setVote(formattedVote);
-        
-        // 사용자의 기존 투표 확인
-        if (isLoggedIn && response.userVote) {
-          setUserVote(response.userVote);
-        } else {
-          // localStorage에서 투표 상태 확인
-          const savedVote = localStorage.getItem(`vote_${id}`);
-          if (savedVote) {
-            setUserVote(savedVote);
+    const fetchVoteDetail = async () => {
+      try {
+        setLoading(true);
+        const response = await getVoteDetail(id);
+        if (response) {
+          setVote(response);
+          
+          // 로그인 상태에 따라 사용자 투표 여부 확인
+          if (response.userVote) {
+            setIsLoggedIn(true);
+            setUserVote(response.userVote);
           } else {
-            setUserVote(null);
+            // localStorage에서 투표 상태 확인 (사용자별 키)
+            const userInfo = JSON.parse(localStorage.getItem('userInfo') || '{}');
+            const uid = userInfo?.id || 'anon';
+            const savedVote = localStorage.getItem(`vote_${id}_user_${uid}`);
+            if (savedVote) {
+              setUserVote(savedVote);
+            } else {
+              setUserVote(null);
+            }
           }
+          
+          // 디버깅용 로그
+          const dbgUser = JSON.parse(localStorage.getItem('userInfo') || '{}');
+          console.log('Loaded vote detail - userVote:', response.userVote, 'savedVote:', localStorage.getItem(`vote_${id}_user_${dbgUser?.id || 'anon'}`));
         }
-        
-        // 디버깅용 로그
-        console.log('Loaded vote detail - userVote:', response.userVote, 'isLoggedIn:', isLoggedIn, 'savedVote:', localStorage.getItem(`vote_${id}`));
+      } catch (error) {
+        console.error('Error loading vote detail:', error);
+      } finally {
+        setLoading(false);
       }
-    } catch (error) {
-      console.error('Error loading vote detail:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+    };
+    fetchVoteDetail();
+  }, [id]);
 
   const handleVote = async (voteType) => {
     try {
@@ -458,8 +414,10 @@ const VoteDetailPage = ({ isModal = false, onClose, voteId }) => {
       await submitVote(id, voteType);
       setUserVote(voteType);
       
-      // localStorage에 투표 상태 저장
-      localStorage.setItem(`vote_${id}`, voteType);
+      // localStorage에 투표 상태 저장 (사용자별 키)
+      const userInfo = JSON.parse(localStorage.getItem('userInfo') || '{}');
+      const uid = userInfo?.id || 'anon';
+      localStorage.setItem(`vote_${id}_user_${uid}`, voteType);
       
       // 투표 후 즉시 상태 업데이트
       setVote(prevVote => ({

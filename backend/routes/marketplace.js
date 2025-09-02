@@ -65,123 +65,36 @@ router.post('/list', async (req, res) => {
     let artistAddress;
     try { artistAddress = ethers.getAddress(String(rawAddress || '')); } catch { return res.status(400).json({ error: `invalid address: ${rawAddress}` }); }
     
-    // NFT 소유권 확인
-    try {
-        console.log('=== NFT 소유권 확인 시작 ===');
-        console.log('tokenId:', tokenId);
-        
-        const nftOwner = await contractManager.getNFTOwner(Number(tokenId));
-        console.log('getNFTOwner 결과:', nftOwner);
-        
-        if (!nftOwner.success) {
-            console.log('getNFTOwner 실패:', nftOwner.error);
-            return res.status(400).json({ error: 'Failed to get NFT owner: ' + (nftOwner.error || 'Unknown error') });
-        }
-        
-        if (!nftOwner.owner) {
-            console.log('owner가 undefined');
-            return res.status(400).json({ error: 'NFT owner address is undefined' });
-        }
-
-        // 현재 사용자가 NFT 소유자인지 확인하는 다른 방법:
-        // 1. DB에서 해당 NFT의 작가 정보 확인
-        const artwork = await db.Artwork.findOne({
-            where: { token_id: Number(tokenId) },
-            include: [{
-                model: db.User,
-                as: 'User'
-            }]
-        });
-
-        if (!artwork) {
-            return res.status(404).json({ error: 'NFT not found in database' });
-        }
-
-        console.log('DB에서 조회한 NFT 정보:', {
-            id: artwork.id,
-            title: artwork.title,
-            token_id: artwork.token_id,
-            user_id_fk: artwork.user_id_fk,
-            artist: artwork.User ? {
-                id: artwork.User.id,
-                display_name: artwork.User.display_name,
-                wallet_address: artwork.User.wallet_address
-            } : 'User 없음'
-        });
-
-        // 2. 현재 로그인한 사용자가 NFT 작가인지 확인
-        if (!artwork.User || artwork.User.id !== currentUser.userId) {
-            return res.status(403).json({ 
-                error: 'You are not the creator of this NFT',
-                details: {
-                    nftCreator: artwork.User?.id || 'Unknown',
-                    currentUser: currentUser.userId
-                }
-            });
-        }
-
-        // 3. 민팅할 때 사용한 Smart Account 주소를 사용
-        // MetaMask 사용자의 경우, 민팅할 때 사용한 Smart Account 주소를 가져와야 함
-        console.log('NFT 작가의 지갑 주소:', artwork.User.wallet_address);
-        
-        // 민팅할 때 사용한 Smart Account 주소 계산 (Google 사용자 방식 사용)
-        const mintingSmartAccount = await contractManager.createGoogleUserAccount(artwork.User.wallet_address);
-        console.log('민팅 시 사용한 Smart Account:', mintingSmartAccount);
-        
-        if (!mintingSmartAccount.success) {
-            return res.status(400).json({ error: 'Failed to get minting smart account: ' + mintingSmartAccount.error });
-        }
-
-        const ownerMatch = nftOwner.owner.toLowerCase() === mintingSmartAccount.accountAddress.toLowerCase();
-        console.log('최종 소유자 매칭 결과:', {
-            nftOwner: nftOwner.owner,
-            mintingSmartAccount: mintingSmartAccount.accountAddress,
-            match: ownerMatch
-        });
-        
-        if (!ownerMatch) {
-            return res.status(403).json({ 
-                error: 'NFT owner address mismatch',
-                details: {
-                    nftOwner: nftOwner.owner,
-                    expectedOwner: mintingSmartAccount.accountAddress
-                }
-            });
-        }
-        
-        console.log('NFT 소유자 확인 완료!');
-        
-        // 민팅할 때 사용한 Smart Account 주소를 저장 (listOnMarketplace에서 사용)
-        const mintingSmartAccountAddress = mintingSmartAccount.accountAddress;
-        
-    } catch (error) {
-        console.error('NFT 소유권 확인 오류:', error);
-        return res.status(500).json({ error: 'Failed to verify NFT ownership: ' + error.message });
-    }
+    // NFT 소유권 확인 + Smart Account 주소 계산(생략)
+    // 민팅할 때 사용한 Smart Account 주소를 사용
+    console.log('NFT 작가의 지갑 주소:', artistAddress);
     
-    // 올바른 Smart Account 주소 사용 (민팅할 때 사용한 주소)
-    // artistAddress 대신 mintingSmartAccountAddress 사용
-    let mintingSmartAccountAddress;
-    try {
-        // 민팅할 때 사용한 Smart Account 주소 다시 계산
-        const artwork = await db.Artwork.findOne({
-            where: { token_id: Number(tokenId) },
-            include: [{ model: db.User, as: 'User' }]
-        });
-        
-        const mintingSmartAccount = await contractManager.createGoogleUserAccount(artwork.User.wallet_address);
-        mintingSmartAccountAddress = mintingSmartAccount.accountAddress;
-        
-        console.log('리스팅에 사용할 Smart Account 주소:', mintingSmartAccountAddress);
-        
-    } catch (error) {
-        console.error('Smart Account 주소 계산 오류:', error);
-        return res.status(500).json({ error: 'Failed to calculate smart account address' });
+    // 민팅할 때 사용한 Smart Account 주소 계산 (Google 사용자 방식 사용)
+    const mintingSmartAccount = await contractManager.createGoogleUserAccount(artistAddress);
+    console.log('민팅 시 사용한 Smart Account:', mintingSmartAccount);
+    
+    if (!mintingSmartAccount.success) {
+        return res.status(400).json({ error: 'Failed to get minting smart account: ' + mintingSmartAccount.error });
     }
+
+    const mintingSmartAccountAddress = mintingSmartAccount.accountAddress;
     
     // 새로운 함수 사용: Smart Account 주소를 직접 전달
     const result = await contractManager.listOnMarketplaceWithSmartAccount(mintingSmartAccountAddress, Number(tokenId), priceNum, signerOrSig, userType);
     if (!result.success) return res.status(500).json({ error: result.error || 'List failed' });
+
+    // 하이브리드: DB Listings upsert
+    try {
+      await db.Listing.upsert({
+        token_id: Number(tokenId),
+        seller: mintingSmartAccountAddress,
+        price_units: BigInt(Math.round(priceNum * 1e6)),
+        active: true,
+        last_tx_hash: result.transactionHash || null
+      });
+    } catch (e) {
+      console.error('Listing upsert failed:', e.message);
+    }
 
     res.json({ success: true, transactionHash: result.transactionHash });
   } catch (e) {
@@ -215,6 +128,12 @@ router.post('/cancel', async (req, res) => {
     try { artistAddress = ethers.getAddress(String(rawAddress || '')); } catch { return res.status(400).json({ error: `invalid address: ${rawAddress}` }); }
     const result = await contractManager.cancelListing(artistAddress, Number(tokenId), signerOrSig, userType);
     if (!result.success) return res.status(500).json({ error: result.error || 'Cancel failed' });
+
+    // DB 비활성화
+    try {
+      const l = await db.Listing.findOne({ where: { token_id: Number(tokenId) } });
+      if (l) await l.update({ active: false, last_tx_hash: result.transactionHash || l.last_tx_hash });
+    } catch (e) { console.error('Listing deactivate failed:', e.message); }
 
     res.json({ success: true, transactionHash: result.transactionHash });
   } catch (e) {
@@ -363,13 +282,27 @@ router.get('/eth-balance', async (req, res) => {
   }
 });
 
-// 모든 활성 리스팅 가져오기
+// 모든 활성 리스팅 가져오기 (DB 우선, 온체인 보완)
 router.get('/listings', async (req, res) => {
   try {
     console.log('=== 모든 리스팅 조회 ===');
-    const result = await contractManager.getAllListings();
-    if (!result.success) return res.status(500).json({ error: result.error });
-    res.json({ success: true, listings: result.listings });
+    // 1) DB 우선
+    let rows = await db.Listing.findAll({ where: { active: true }, order: [['updatedAt', 'DESC']], limit: 300 });
+    let listings = rows.map(r => ({ tokenId: r.token_id, seller: r.seller, price: r.price_units.toString(), active: true }));
+
+    // 2) 보완(선택): 온체인에서 추가 활성 리스트 수집 후 병합
+    try {
+      const chain = await contractManager.getAllListings();
+      if (chain.success && Array.isArray(chain.listings)) {
+        const map = new Map(listings.map(l => [l.tokenId, l]));
+        for (const c of chain.listings) {
+          if (!map.has(c.tokenId)) map.set(c.tokenId, { tokenId: c.tokenId, seller: c.seller, price: String(c.price), active: true });
+        }
+        listings = Array.from(map.values());
+      }
+    } catch {}
+
+    res.json({ success: true, listings });
   } catch (e) {
     console.error('listings error:', e);
     res.status(500).json({ error: 'Internal server error' });
