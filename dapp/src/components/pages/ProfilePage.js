@@ -6,7 +6,7 @@ import UserAvatar from '../atoms/ui/UserAvatar';
 import { getUserArtworks, getUserStats, getMintedNFTs } from '../../api/user';
 import { getWalletStatus, createWallet } from '../../api/auth';
 import { getPendingMints, executeMinting } from '../../api/voting';
-import { getSmartAccount, getSmartAccountPredict, getAxcBalance, getListing, getNFTOwner } from '../../api/marketplace';
+import { getListing, getNFTOwner } from '../../api/marketplace';
 
 
 const Header = styled.div`
@@ -681,8 +681,7 @@ const ProfilePage = () => {
     const [artworks, setArtworks] = useState([]);
     const [listingByToken, setListingByToken] = useState({});
     const [stats, setStats] = useState(null);
-    const [smartAccount, setSmartAccount] = useState(null);
-    const [axcBalance, setAxcBalance] = useState('0.00');
+    // 속도 개선: Smart Account/AXC 잔액 상태 제거
     
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
@@ -1028,12 +1027,12 @@ const ProfilePage = () => {
 
                 // Smart Account 및 잔액 즉시 갱신
                 try {
-                    const saRes = await getSmartAccount(response.eoaAddress);
-                    if (saRes.success) {
-                        setSmartAccount(saRes.smartAccount);
-                        const balRes = await getAxcBalance(saRes.smartAccount);
-                        if (balRes.success) setAxcBalance(Number(balRes.balance).toFixed(2));
-                    }
+                    // const saRes = await getSmartAccount(response.eoaAddress); // 이 부분은 제거됨
+                    // if (saRes.success) {
+                    //     setSmartAccount(saRes.smartAccount);
+                    //     const balRes = await getAxcBalance(saRes.smartAccount);
+                    //     if (balRes.success) setAxcBalance(Number(balRes.balance).toFixed(2));
+                    // }
                 } catch (e) {
                     console.log('post-create balance fetch failed', e.message);
                 }
@@ -1058,30 +1057,30 @@ const ProfilePage = () => {
                         if (eoa) {
                             try {
                         // Smart Account 주소 강제 업데이트
-                        const saRes = await getSmartAccount(eoa);
-                        if (saRes.success) {
-                            setSmartAccount(saRes.smartAccount);
-                            console.log('Smart Account 업데이트됨:', saRes.smartAccount);
+                        // const saRes = await getSmartAccount(eoa); // 이 부분은 제거됨
+                        // if (saRes.success) {
+                        //     setSmartAccount(saRes.smartAccount);
+                        //     console.log('Smart Account 업데이트됨:', saRes.smartAccount);
                             
-                            // AXC 잔액 조회
-                            const balRes = await getAxcBalance(saRes.smartAccount);
-                            if (balRes.success) {
-                                setAxcBalance(Number(balRes.balance).toFixed(2));
-                                console.log('AXC 잔액 업데이트됨:', balRes.balance);
-                            }
-                        } else {
-                            // 예측 모드로 폴백
-                                const saPred = await getSmartAccountPredict(eoa);
-                                if (saPred.success) {
-                                    setSmartAccount(saPred.smartAccount);
-                                    if (saPred.deployed) {
-                                        const balRes = await getAxcBalance(saPred.smartAccount);
-                                        if (balRes.success) setAxcBalance(Number(balRes.balance).toFixed(2));
-                                    } else {
-                                        setAxcBalance('0.00');
-                                }
-                                    }
-                                }
+                        //     // AXC 잔액 조회
+                        //     const balRes = await getAxcBalance(saRes.smartAccount);
+                        //     if (balRes.success) {
+                        //         setAxcBalance(Number(balRes.balance).toFixed(2));
+                        //         console.log('AXC 잔액 업데이트됨:', balRes.balance);
+                        //     }
+                        // } else {
+                        //     // 예측 모드로 폴백
+                                // const saPred = await getSmartAccountPredict(eoa); // 이 부분은 제거됨
+                                // if (saPred.success) {
+                                //     setSmartAccount(saPred.smartAccount);
+                                //     if (saPred.deployed) {
+                                //         const balRes = await getAxcBalance(saPred.smartAccount);
+                                //         if (balRes.success) setAxcBalance(Number(balRes.balance).toFixed(2));
+                                //     } else {
+                                //         setAxcBalance('0.00');
+                                //     }
+                                // }
+                                // }
                             } catch (e) {
                                 console.log('AXC balance fetch failed');
                             }
@@ -1103,7 +1102,7 @@ const ProfilePage = () => {
                     const statsResponse = await getUserStats();
                     if (statsResponse.success) {
                         setStats({
-                            axc: axcBalance || "0.00",
+                            axc: "0.00", // axcBalance || "0.00", // axcBalance 제거
                             artworks: statsResponse.stats.total_artworks.toString(),
                             approved: statsResponse.stats.approved_artworks.toString()
                         });
@@ -1111,7 +1110,7 @@ const ProfilePage = () => {
                 } catch (error) {
                     console.error('통계 조회 실패:', error);
                     setStats({
-                        axc: axcBalance || "0.00",
+                        axc: "0.00", // axcBalance || "0.00", // axcBalance 제거
                          artworks: "0",
                          approved: "0"
                     });
@@ -1185,7 +1184,7 @@ const ProfilePage = () => {
                                                         >
                                                             EOA: {walletStatus.eoaAddress || 'loading...'}
                                                         </WalletAddress>
-                                                        {smartAccount && (
+                                                        {/* {smartAccount && ( // smartAccount 제거
                                                             <WalletAddress
                                                                 onClick={() => {
                                                                     navigator.clipboard.writeText(smartAccount);
@@ -1196,7 +1195,7 @@ const ProfilePage = () => {
                                                             >
                                                                 Smart Account: {smartAccount}
                                                             </WalletAddress>
-                                                        )}
+                                                        )} */}
                                                         <WalletStatus>✓ 지갑 사용 가능</WalletStatus>
                                                     </div>
                                                 ) : (
@@ -1233,7 +1232,7 @@ const ProfilePage = () => {
                                                 <StatLabel>Approved</StatLabel>
                                             </StatItem>
                                             <StatItem>
-                                                <StatValue>{axcBalance}</StatValue>
+                                                <StatValue>{stats?.axc || '0.00'}</StatValue> {/* axcBalance 제거 */}
                                                 <StatLabel>AXC</StatLabel>
                                             </StatItem>
                                         </ProfileStats>
