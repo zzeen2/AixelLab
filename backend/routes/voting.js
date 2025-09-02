@@ -95,15 +95,26 @@ router.get('/:id', async (req, res) => {
 router.post('/:id/vote', async (req, res) => {
     try {
         const currentUser = await getCurrentUser(req);
-        if (!currentUser) {
+        if (!currentUser || !currentUser.userId) {
             return res.status(401).json({ error: 'Authentication required' });
         }
 
         const { voteType } = req.body;
-        const proposalId = req.params.id;
+        const proposalId = Number(req.params.id);
 
         if (!['for', 'against'].includes(voteType)) {
             return res.status(400).json({ error: 'Invalid vote type' });
+        }
+
+        // 제안 및 작품 조회 (자기 작품 투표 금지)
+        const proposal = await db.Proposal.findByPk(proposalId, {
+            include: [{ model: db.Artwork, as: 'artwork' }]
+        });
+        if (!proposal) {
+            return res.status(404).json({ error: 'Proposal not found' });
+        }
+        if (proposal.artwork && proposal.artwork.user_id_fk === currentUser.userId) {
+            return res.status(403).json({ error: 'You cannot vote on your own artwork' });
         }
 
         // 중복 투표 확인
@@ -128,24 +139,12 @@ router.post('/:id/vote', async (req, res) => {
         // 투표 임계값 확인
         const thresholdResult = await checkVoteThreshold(proposalId);
         if (thresholdResult.readyForMinting) {
-            console.log("민팅 조건이 충족되었습니다. 자동 민팅을 준비합니다.");
-            
             // 작품 상태를 민팅 준비 상태로 변경
-            const proposal = await db.Proposal.findByPk(proposalId, {
-                include: [
-                    {
-                        model: db.Artwork,
-                        as: 'artwork'
-                    }
-                ]
+            const p = await db.Proposal.findByPk(proposalId, {
+                include: [{ model: db.Artwork, as: 'artwork' }]
             });
-            
-            if (proposal && proposal.artwork) {
-                await proposal.artwork.update({
-                    status: 'approved'
-                });
-                
-                console.log(`작품 ${proposal.artwork.id}가 승인 상태로 변경되었습니다.`);
+            if (p && p.artwork && p.artwork.status === 'pending') {
+                await p.artwork.update({ status: 'approved' });
             }
         }
 

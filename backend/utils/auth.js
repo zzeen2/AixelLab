@@ -6,12 +6,11 @@ const getCurrentUser = async (req) => {
         let userId = null;
         let loginType = null;
         
-        // Google OAuth 사용자 확인
-        if (req.isAuthenticated() && req.user) {
-            const userGoogleId = req.user.id;
-            currentUser = await db.User.findOne({ where: { google_id: userGoogleId } });
-            userId = currentUser?.id;
-            loginType = 'google';
+        // MetaMask 세션 사용자 확인
+        if (req.session?.user?.login_type === 'metamask') {
+            userId = req.session.user.id;
+            currentUser = await db.User.findOne({ where: { id: userId } });
+            loginType = 'metamask';
             
             if (currentUser) {
                 return {
@@ -23,11 +22,12 @@ const getCurrentUser = async (req) => {
             }
         }
         
-        // MetaMask 세션 사용자 확인  
-        if (req.session?.user?.login_type === 'metamask') {
-            userId = req.session.user.id;
-            currentUser = await db.User.findOne({ where: { id: userId } });
-            loginType = 'metamask';
+        // Google OAuth 사용자 확인
+        if (req.isAuthenticated && req.isAuthenticated() && req.user) {
+            const userGoogleId = req.user.id;
+            currentUser = await db.User.findOne({ where: { google_id: userGoogleId } });
+            userId = currentUser?.id;
+            loginType = 'google';
             
             if (currentUser) {
                 return {
