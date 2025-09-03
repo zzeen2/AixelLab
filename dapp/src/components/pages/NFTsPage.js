@@ -621,7 +621,7 @@ const NFTsPage = () => {
                     <NFTInfo>
                       <NFTTitle>{nft.title}</NFTTitle>
                       <NFTMetaRow>
-                        <NFTToken>#{nft.tokenId ?? 'N/A'}</NFTToken>
+                      <NFTToken>#{nft.tokenId !== null && nft.tokenId !== undefined ? nft.tokenId : 'N/A'}</NFTToken>
                         <NFTPrice>{nft.price}</NFTPrice>
                       </NFTMetaRow>
                       <BuyButton onClick={(e) => {

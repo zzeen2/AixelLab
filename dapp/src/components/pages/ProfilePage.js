@@ -6,7 +6,7 @@ import UserAvatar from '../atoms/ui/UserAvatar';
 import { getUserArtworks, getUserStats, getUserNFTs } from '../../api/user';
 import { getWalletStatus, createWallet } from '../../api/auth';
 import { getPendingMints, executeMinting } from '../../api/voting';
-import { getAllListings } from '../../api/marketplace';
+import { getAllListings, getSmartAccountPredict, getAxcBalance } from '../../api/marketplace';
 
 
 const Header = styled.div`
@@ -739,22 +739,27 @@ const ProfilePage = () => {
                     return ownerMatchEOA || creatorMatch;
                 });
             case 'onSale':
-                const onSaleArtworks = artworks.filter(a => {
-                    const isMinted = a.status === 'minted';
-                    const hasTokenId = a.token_id != null && typeof a.token_id === 'number';
-                    const hasActiveListing = listingByToken[a.token_id]?.active;
-                    
-                    console.log(`ProfilePage - Artwork ${a.id} (token ${a.token_id}):`, {
-                        isMinted,
-                        hasTokenId,
-                        hasActiveListing,
-                        listingInfo: listingByToken[a.token_id]
-                    });
-                    
-                    return isMinted && hasTokenId && hasActiveListing;
-                });
-                console.log('ProfilePage - onSaleArtworks:', onSaleArtworks);
-                return onSaleArtworks;
+                // 활성 리스팅 토큰ID 집합 생성
+                const activeIds = new Set(
+                    Object.keys(listingByToken)
+                        .filter(k => listingByToken[k]?.active)
+                        .map(k => Number(k))
+                        .filter(n => Number.isFinite(n))
+                );
+                // 내 mintedNFTs + 내 artworks를 합쳐서 토큰ID 기준으로 중복 제거 후 활성 리스팅만 표시
+                const mergedForSale = [...mintedNFTs, ...artworks];
+                const picked = [];
+                const addedTokenIds = new Set();
+                for (const a of mergedForSale) {
+                    const tk = Number(a?.token_id);
+                    if (!Number.isFinite(tk)) continue;
+                    if (!activeIds.has(tk)) continue;
+                    if (addedTokenIds.has(tk)) continue;
+                    addedTokenIds.add(tk);
+                    picked.push(a);
+                }
+                console.log('ProfilePage - onSaleArtworks:', picked);
+                return picked;
             case 'rejected':
                 return artworks.filter(a => a.status === 'failed');
             default:
@@ -767,7 +772,26 @@ const ProfilePage = () => {
         all: artworks.length,
         myartworks: artworks.filter(a => ['pending', 'approved'].includes(a.status) && !a.is_purchased).length,
         mynfts: mintedNFTs.length,
-        onSale: artworks.filter(a => a.status === 'minted' && a.token_id != null && typeof a.token_id === 'number' && listingByToken[a.token_id]?.active).length,
+        onSale: (() => {
+            const activeIds = new Set(
+                Object.keys(listingByToken)
+                    .filter(k => listingByToken[k]?.active)
+                    .map(k => Number(k))
+                    .filter(n => Number.isFinite(n))
+            );
+            const merged = [...mintedNFTs, ...artworks];
+            const added = new Set();
+            let count = 0;
+            for (const a of merged) {
+                const tk = Number(a?.token_id);
+                if (!Number.isFinite(tk)) continue;
+                if (!activeIds.has(tk)) continue;
+                if (added.has(tk)) continue;
+                added.add(tk);
+                count++;
+            }
+            return count;
+        })(),
         rejected: artworks.filter(a => a.status === 'failed').length
     };
 
@@ -791,8 +815,8 @@ const ProfilePage = () => {
         });
 
         setFilteredArtworks(filtered);
-    }, [artworks, activeTab, activeSubTab, searchTerm, listingByToken]);
-
+    }, [artworks, mintedNFTs, activeTab, activeSubTab, searchTerm, listingByToken]);
+    
     // 민팅된 tokenId의 리스팅 정보 수집 (On Sale 탭 사용)
     useEffect(() => {
         (async () => {
@@ -801,8 +825,9 @@ const ProfilePage = () => {
                 if (res?.success && Array.isArray(res.listings)) {
                     const map = {};
                     for (const l of res.listings) {
-                        if (l && typeof l.tokenId === 'number') {
-                            map[l.tokenId] = l;
+                        const tk = Number(l?.tokenId);
+                        if (Number.isFinite(tk)) {
+                            map[tk] = { ...l, tokenId: tk };
                         }
                     }
                     setListingByToken(map);
@@ -827,8 +852,9 @@ const ProfilePage = () => {
                     if (res?.success && Array.isArray(res.listings)) {
                         const map = {};
                         for (const l of res.listings) {
-                            if (l && typeof l.tokenId === 'number') {
-                                map[l.tokenId] = l;
+                            const tk = Number(l?.tokenId);
+                            if (Number.isFinite(tk)) {
+                                map[tk] = { ...l, tokenId: tk };
                             }
                         }
                         setListingByToken(map);
@@ -1014,6 +1040,25 @@ const ProfilePage = () => {
         fetchUserData();
     }, []);
 
+    // SA 예측 후 AXC 잔액 조회하여 표시
+    useEffect(() => {
+        (async () => {
+            try {
+                const eoa = userInfo?.eoa_address || userInfo?.wallet_address;
+                if (!eoa) return;
+                const saRes = await getSmartAccountPredict(eoa);
+                const sa = saRes?.smartAccount;
+                if (!sa) return;
+                const balRes = await getAxcBalance(sa);
+                if (balRes?.success && typeof balRes.balance === 'number') {
+                    setStats(prev => ({ ...prev, axc: Number(balRes.balance).toFixed(2) }));
+                }
+            } catch (e) {
+                // ignore balance fetch errors
+            }
+        })();
+    }, [userInfo?.eoa_address, userInfo?.wallet_address]);
+
     const [smartAccountPred, setSmartAccountPred] = useState(null);
 
 useEffect(() => {
@@ -1170,21 +1215,22 @@ useEffect(() => {
                             active={activeTab === 'onSale'}
                             onClick={() => {
                                 setActiveTab('onSale');
-                                // On Sale 탭 클릭 시 listingByToken 새로고침
-                                const mintedWithToken = artworks.filter(a => a.status === 'minted' && a.token_id != null);
-                                if (mintedWithToken.length > 0) {
-                                    (async () => {
-                                        try {
-                                            const results = await Promise.allSettled([]);
+                                // On Sale 탭 클릭 시 listingByToken 재로딩
+                                (async () => {
+                                    try {
+                                        const res = await getAllListings();
+                                        if (res?.success && Array.isArray(res.listings)) {
                                             const map = {};
-                                            results.forEach((r, idx) => {
-                                                const tk = mintedWithToken[idx].token_id;
-                                                if (r.status === 'fulfilled' && r.value?.success) map[tk] = r.value.listing;
-                                            });
+                                            for (const l of res.listings) {
+                                                const tk = Number(l?.tokenId);
+                                                if (Number.isFinite(tk)) {
+                                                    map[tk] = { ...l, tokenId: tk };
+                                                }
+                                            }
                                             setListingByToken(map);
-                                        } catch {}
-                                    })();
-                                }
+                                        }
+                                    } catch {}
+                                })();
                             }}
                         >
                             On Sale ({tabCounts.onSale})
@@ -1298,7 +1344,7 @@ useEffect(() => {
                                             </ArtworkOverlay>
                                             <ArtworkInfo>
                                                 <NFTInfo>
-                                                    <NFTId>#{artwork.token_id || 'N/A'}</NFTId>
+                                                    <NFTId>#{artwork.token_id !== null && artwork.token_id !== undefined ? artwork.token_id : 'N/A'}</NFTId>
                                                 </NFTInfo>
                                                 <NFTPrice>Token ID: {artwork.token_id}</NFTPrice>
                                                 {artwork.status === 'approved' && artwork.proposal && (
@@ -1357,7 +1403,7 @@ useEffect(() => {
                                             </ArtworkOverlay>
                                             <ArtworkInfo>
                                                 <NFTInfo>
-                                                    <NFTId>#{nft.token_id || 'N/A'}</NFTId>
+                                                    <NFTId>#{nft.token_id !== null && nft.token_id !== undefined ? nft.token_id : 'N/A'}</NFTId>
                                                 </NFTInfo>
                                                 <NFTPrice>Token ID: {nft.token_id}</NFTPrice>
                                                 {nft.is_purchased && (
@@ -1396,7 +1442,7 @@ useEffect(() => {
                                             <MintedBadge>NFT</MintedBadge>
                                         )}
                                         <ArtworkImage 
-                                            src={artwork.image_ipfs_uri} 
+                                            src={artwork.image_url || artwork.image_ipfs_uri || artwork.image || artwork.thumbnail}
                                             alt={artwork.title}
                                             onError={(e) => {
                                                 e.target.src = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgdmlld0JveD0iMCAwIDIwMCAyMDAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxyZWN0IHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIiBmaWxsPSIjMzMzIi8+Cjx0ZXh0IHg9IjEwMCIgeT0iMTAwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjNjY2IiBmb250LXNpemU9IjE0Ij5JbWFnZSBub3QgZm91bmQ8L3RleHQ+Cjwvc3ZnPgo=';
@@ -1412,7 +1458,7 @@ useEffect(() => {
                                             {artwork.status === 'minted' ? (
                                                 <>
                                                     <NFTInfo>
-                                                        <NFTId>#{artwork.token_id || 'N/A'}</NFTId>
+                                                        <NFTId>#{artwork.token_id !== null && artwork.token_id !== undefined ? artwork.token_id : 'N/A'}</NFTId>
                                                     </NFTInfo>
                                                     <NFTPrice>Price: {artwork.price || '0.00'} ETH</NFTPrice>
                                                     {artwork.last_sale && (

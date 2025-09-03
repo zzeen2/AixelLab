@@ -52,7 +52,7 @@ router.get('/', async (req, res) => {
                     votes_for: votesFor,
                     votes_against: votesAgainst,
                     total_votes: votesFor + votesAgainst,
-                    threshold: process.env.VOTE_THRESHOLD || 10,
+                    threshold: Number(proposal.min_votes) || Number(process.env.VOTE_THRESHOLD) || 10,
                     end_at: proposal.end_at
                 } : null
             };
@@ -298,7 +298,7 @@ router.post('/submit', isAuthenticated, async (req, res) => {
                 created_by: userId,
                 start_at: new Date(),
                 end_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7일 후 종료
-                min_votes: 10,
+                min_votes: Number(process.env.VOTE_THRESHOLD || 10),
                 status: 'active',
                 initial_price_units: price ? BigInt(Math.round(parseFloat(price) * 1e6)) : null
             });

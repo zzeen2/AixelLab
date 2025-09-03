@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import styled from 'styled-components';
 import { ethers } from 'ethers';
 import { getArtworkDetail, getNFTDetail } from '../../api/user';
-import { listNFT, getListing } from '../../api/marketplace';
+import { listNFT, getListing, cancelListing } from '../../api/marketplace';
 import { getCurrentUser } from '../../api/auth';
 import { executeMinting, getUserOpHash, createUserOperation } from '../../api/voting';
 import NFTDetailTemplate from '../templates/NFTDetailTemplate';
@@ -461,7 +461,7 @@ const MintedArtworkDetail = ({ artwork }) => {
                     <div style={{ fontSize: '12px', color: 'rgba(255, 255, 255, 0.7)', lineHeight: '1.6' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
                             <span>Token ID:</span>
-                            <span>{artwork.token_id || 'N/A'}</span>
+                            <span>{artwork.token_id !== null && artwork.token_id !== undefined ? artwork.token_id : 'N/A'}</span>
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
                             <span>Token Standard:</span>
@@ -679,26 +679,36 @@ const NFTDetailPage = ({ isModal }) => {
                 
                 const artworkDetail = await getArtworkDetail(id);
                 setArtwork(artworkDetail.artwork);
-                if (artworkDetail.artwork?.status === 'minted') {
-                    const nftDetail = await getNFTDetail(id);
-                    console.log('NFTDetailPage - nftDetail:', nftDetail);
-                    setNft(nftDetail.nft);
-                    // NFT 데이터를 artwork에 병합
-                    setArtwork(prev => {
-                        const merged = {
-                            ...prev,
-                            ...nftDetail.nft,
-                            token_id: nftDetail.nft?.token_id || prev.token_id,
-                            transaction_hash: nftDetail.nft?.transaction_hash || prev.transaction_hash,
-                            artist_address: nftDetail.nft?.artist_address || prev.artist_address
-                        };
-                        console.log('NFTDetailPage - merged artwork:', merged);
-                        return merged;
-                    });
+
+                // 민팅 여부 보강 판단: DB status 외에 token_id/proposal 기반으로도 체크
+                const hasToken = artworkDetail.artwork?.token_id !== null && artworkDetail.artwork?.token_id !== undefined;
+                const mintedInDb = artworkDetail.artwork?.status === 'minted';
+                const mintedInProposal = !!artworkDetail.artwork?.proposal?.nft_minted || !!artworkDetail.artwork?.proposal?.nft_token_id;
+
+                if (mintedInDb || hasToken || mintedInProposal) {
+                    const targetId = artworkDetail.artwork?.id;
                     try {
-                        const l = await getListing(nftDetail.nft.token_id);
-                        setListingInfo(l.success ? l.listing : null);
-                    } catch {}
+                        const nftDetail = await getNFTDetail(targetId);
+                        setNft(nftDetail.nft);
+                        // NFT 데이터를 artwork에 병합
+                        setArtwork(prev => {
+                            const merged = {
+                                ...prev,
+                                ...nftDetail.nft,
+                                status: 'minted',
+                                token_id: nftDetail.nft && (nftDetail.nft.token_id !== null && nftDetail.nft.token_id !== undefined) ? nftDetail.nft.token_id : prev.token_id,
+                                transaction_hash: nftDetail.nft && nftDetail.nft.transaction_hash != null ? nftDetail.nft.transaction_hash : prev.transaction_hash,
+                                artist_address: nftDetail.nft && nftDetail.nft.artist_address != null ? nftDetail.nft.artist_address : prev.artist_address
+                            };
+                            return merged;
+                        });
+                        try {
+                            const l = await getListing(nftDetail.nft.token_id);
+                            setListingInfo(l.success ? l.listing : null);
+                        } catch {}
+                    } catch (e) {
+                        console.log('NFT detail fetch fallback failed:', e.message);
+                    }
                 }
             } catch (error) {
                 console.error('Failed to load details:', error);
@@ -826,7 +836,7 @@ const NFTDetailPage = ({ isModal }) => {
     };
 
     const handleList = async () => {
-        if (!nft || !nft.token_id) {
+        if (!nft || nft.token_id === null || nft.token_id === undefined) {
             alert('NFT 정보를 찾을 수 없습니다.');
             return;
         }
@@ -859,6 +869,37 @@ const NFTDetailPage = ({ isModal }) => {
             console.error(e);
             setListing({ busy: false, msg: 'List error' });
             alert('등록 실패: ' + (e.message || 'List error'));
+        }
+    };
+
+    const handleCancelListing = async () => {
+        if (!nft || nft.token_id === null || nft.token_id === undefined) {
+            alert('NFT 정보를 찾을 수 없습니다.');
+            return;
+        }
+        let password = '';
+        try {
+            if (currentUser?.login_type === 'google') {
+                password = window.prompt('Google 지갑 비밀번호를 입력하세요 (빈칸이면 취소)') || '';
+                if (!password) return;
+            }
+            setListing({ busy: true, msg: 'Cancelling...' });
+            const res = await cancelListing(nft.token_id, password);
+            if (res.success) {
+                setListing({ busy: false, msg: 'Cancelled' });
+                try {
+                    const l = await getListing(nft.token_id);
+                    setListingInfo(l.success ? l.listing : null);
+                } catch {}
+                alert('리스트가 취소되었습니다.');
+            } else {
+                setListing({ busy: false, msg: res.error || 'Cancel failed' });
+                alert('취소 실패: ' + (res.error || 'Cancel failed'));
+            }
+        } catch (e) {
+            console.error(e);
+            setListing({ busy: false, msg: 'Cancel error' });
+            alert('취소 실패: ' + (e.message || 'Cancel error'));
         }
     };
 
@@ -938,11 +979,25 @@ const NFTDetailPage = ({ isModal }) => {
                                 </Section>
 
                                 <ActionBar>
-                                  {artwork.status === 'minted' && (!listingInfo || !listingInfo.active) && (
+                                  {/* token_id가 있고, 현재 활성 리스팅이 없으면 노출 */}
+                                  {(artwork.token_id !== null && artwork.token_id !== undefined) && (!listingInfo || !listingInfo.active) && (
                                     <PrimaryButton onClick={handleList} disabled={listing.busy}>
                                       {listing.busy ? 'Listing...' : 'List for sale'}
                                     </PrimaryButton>
                                   )}
+                                  {/* 이미 리스팅된 경우: 내 리스팅이면 취소 버튼, 아니면 배지 */}
+                                  {(artwork.token_id !== null && artwork.token_id !== undefined) && listingInfo && listingInfo.active && (() => {
+                                    const myAddr = String((currentUser?.eoa_address || currentUser?.wallet_address) || '').toLowerCase();
+                                    const seller = String(listingInfo?.seller || '').toLowerCase();
+                                    const isMyListing = !!myAddr && !!seller && myAddr === seller;
+                                    return isMyListing ? (
+                                      <PrimaryButton onClick={handleCancelListing} disabled={listing.busy} style={{ background: '#ef4444' }}>
+                                        {listing.busy ? 'Cancelling...' : 'Cancel listing'}
+                                      </PrimaryButton>
+                                    ) : (
+                                      <span style={{ color: '#22c55e', fontSize: 13 }}>Listed</span>
+                                    );
+                                  })()}
                                   {artwork.status === 'approved' && artwork.proposal && (
                                     <PrimaryButton 
                                       onClick={() => handleMinting(artwork.proposal.id)}

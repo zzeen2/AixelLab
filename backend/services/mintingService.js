@@ -17,7 +17,8 @@ const checkVoteThreshold = async (proposalId) => {
 
         // 'for' 투표만 카운트
         const voteCount = proposal.votes ? proposal.votes.filter(vote => vote.vote_type === 'for').length : 0;
-        const threshold = process.env.VOTE_THRESHOLD || 10; // 민팅 임계값
+        // 임계값: DB min_votes 우선 → 없으면 환경변수 → 기본 10
+        const threshold = Number(proposal.min_votes) || Number(process.env.VOTE_THRESHOLD) || 10;
 
         const readyForMinting = voteCount >= threshold;
 

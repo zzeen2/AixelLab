@@ -370,6 +370,7 @@ const VoteDetailPage = ({ isModal = false, onClose, voteId }) => {
   const [loading, setLoading] = useState(true);
   const [userVote, setUserVote] = useState(null);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [currentUser, setCurrentUser] = useState(null);
 
   useEffect(() => {
     const fetchVoteDetail = async () => {
@@ -392,6 +393,7 @@ const VoteDetailPage = ({ isModal = false, onClose, voteId }) => {
             imageUrl: proposal.artwork?.image_ipfs_uri || '',
             artistName: proposal.artwork?.User?.display_name || 'Unknown Artist',
             artistAddress: proposal.artwork?.User?.wallet_address || '',
+            artistId: proposal.artwork?.User?.id || null,
             votesFor,
             votesAgainst,
             totalVotes,
@@ -434,6 +436,7 @@ const VoteDetailPage = ({ isModal = false, onClose, voteId }) => {
       try {
         const me = await getCurrentUser();
         setIsLoggedIn(!!me?.success && !!me?.user);
+        if (me?.success && me?.user) setCurrentUser(me.user);
       } catch {}
     })();
   }, []);
@@ -448,6 +451,7 @@ const VoteDetailPage = ({ isModal = false, onClose, voteId }) => {
         return;
       }
       setIsLoggedIn(true);
+      setCurrentUser(me.user);
 
       await submitVote(id, voteType);
       setUserVote(voteType);
@@ -495,6 +499,8 @@ const VoteDetailPage = ({ isModal = false, onClose, voteId }) => {
     if (!vote) return false;
     return new Date() > new Date(vote.endAt);
   };
+
+  const isAuthor = !!(currentUser && vote && currentUser.id && vote.artistId && Number(currentUser.id) === Number(vote.artistId));
 
   const handleClose = () => {
     if (isModal && onClose) {
@@ -578,7 +584,7 @@ const VoteDetailPage = ({ isModal = false, onClose, voteId }) => {
 
             {/* (차트 분석 섹션 제거) */}
 
-            {!isVoteClosed() && (
+            {!isVoteClosed() && !isAuthor && (
               <VoteButtons>
                 {userVote ? (
                   <VotedMessage>

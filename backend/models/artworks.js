@@ -24,7 +24,14 @@ class Artwork extends Model {
             modelName: 'Artwork',
             tableName: 'artworks',
             charset: 'utf8mb4',
-            collate: 'utf8mb4_general_ci'
+            collate: 'utf8mb4_general_ci',
+            indexes: [
+                {
+                    unique: true,
+                    fields: ['token_id'],
+                    // MySQL에서 NULL은 UNIQUE를 위반하지 않음 → 민팅 후에만 제약 적용되는 효과
+                }
+            ]
         });
     }
 
