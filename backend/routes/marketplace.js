@@ -259,6 +259,19 @@ router.get('/listing/:tokenId', async (req, res) => {
   }
 });
 
+// 토큰ID의 리스트 이력 조회
+router.get('/listing/:tokenId/history', async (req, res) => {
+  try {
+    const tokenId = Number(req.params.tokenId);
+    const result = await contractManager.getListingHistory(tokenId);
+    if (!result.success) return res.status(500).json({ error: result.error });
+    res.json({ success: true, history: result.history });
+  } catch (e) {
+    console.error('listing history error:', e);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
 // 토큰ID의 NFT 소유자 조회
 router.get('/nft-owner/:tokenId', async (req, res) => {
   try {

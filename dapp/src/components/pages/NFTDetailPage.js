@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import styled from 'styled-components';
 import { ethers } from 'ethers';
 import { getArtworkDetail, getNFTDetail } from '../../api/user';
-import { listNFT, getListing, cancelListing } from '../../api/marketplace';
+import { listNFT, getListing, cancelListing, getListingHistory, buyNFT } from '../../api/marketplace';
 import { getCurrentUser } from '../../api/auth';
 import { executeMinting, getUserOpHash, createUserOperation } from '../../api/voting';
 import NFTDetailTemplate from '../templates/NFTDetailTemplate';
@@ -433,9 +433,16 @@ const PrimaryButton = styled.button`
 // (사용 안 함) MintedTabRow/MintedTab/MintedTabPanel 제거
 
 // ===== 상태별 상세 컴포넌트들 =====
-const MintedArtworkDetail = ({ artwork }) => {
+const MintedArtworkDetail = ({ artwork, listingInfo, marketHistory, historyLoading }) => {
     const [detailsOpen, setDetailsOpen] = useState(true);
-    const [historyOpen, setHistoryOpen] = useState(false);
+    const [historyOpen, setHistoryOpen] = useState(true);
+
+    const formatAxcInline = (units) => {
+        if (units === null || units === undefined) return null;
+        const n = Number(units);
+        if (!Number.isFinite(n)) return null;
+        return (n / 1e6).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 6 });
+    };
     return (
         <>
             <InfoTitle>{artwork.title}</InfoTitle>
@@ -449,8 +456,61 @@ const MintedArtworkDetail = ({ artwork }) => {
                     <ArtistName>{artwork.user?.display_name || artwork.User?.display_name || 'Unknown Artist'}</ArtistName>
                     <ArtistAddress>{formatAddress(artwork.artist_address || artwork.proposal?.artist_wallet_address || artwork.user?.wallet_address || artwork.User?.wallet_address)}</ArtistAddress>
                 </ArtistDetails>
+                {listingInfo && listingInfo.active && (
+                    <div style={{ marginLeft: 'auto', textAlign: 'right' }}>
+                        <div style={{ fontSize: '12px', color: 'rgba(255,255,255,0.6)' }}>가격</div>
+                        <div style={{ fontSize: '18px', fontWeight: 700, color: '#8b5cf6' }}>
+                            {formatAxcInline(listingInfo.price)} AXC
+                        </div>
+                    </div>
+                )}
             </ArtistInfo>
 
+            {/* Market Activity */}
+            <div style={{ marginTop: '24px', padding: '16px', background: 'rgba(255, 255, 255, 0.05)', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.1)' }}>
+                <div onClick={() => setHistoryOpen(!historyOpen)} style={{ fontSize: '14px', fontWeight: '600', color: '#fff', marginBottom: historyOpen ? '12px' : 0, display: 'flex', justifyContent: 'space-between', cursor: 'pointer' }}>
+                    <span>Market Activity</span>
+                    <span style={{ color: '#8b5cf6' }}>{historyOpen ? '▾' : '▸'}</span>
+                </div>
+                {historyOpen && (
+                    <div style={{ fontSize: '12px', color: 'rgba(255, 255, 255, 0.7)' }}>
+                        {historyLoading ? (
+                            <div style={{ padding: '8px 0' }}>Loading...</div>
+                        ) : Array.isArray(marketHistory) && marketHistory.length > 0 ? (
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr 2fr', gap: '8px' }}>
+                                <div style={{ fontWeight: 600, color: '#fff' }}>Price</div>
+                                <div style={{ fontWeight: 600, color: '#fff' }}>From</div>
+                                <div style={{ fontWeight: 600, color: '#fff' }}>Tx</div>
+                                {marketHistory.map((ev, idx) => (
+                                    <React.Fragment key={`${ev.txHash || 'v'}-${idx}`}>
+                                        <div style={{ color: '#8b5cf6' }}>{ev.type !== 'CANCELED' && ev.priceUnits ? `${formatAxcInline(ev.priceUnits)} AXC` : '-'}</div>
+                                        <div>
+                                            {ev.type === 'BOUGHT' ? (
+                                                <span>{formatAddress(ev.seller)} → {formatAddress(ev.buyer)}</span>
+                                            ) : ev.seller ? (
+                                                <span>{formatAddress(ev.seller)}</span>
+                                            ) : (
+                                                <span>-</span>
+                                            )}
+                                        </div>
+                                        <div>
+                                            {ev.txHash ? (
+                                                <a href={`https://sepolia.etherscan.io/tx/${ev.txHash}`} target="_blank" rel="noopener noreferrer" style={{ color: '#8b5cf6', textDecoration: 'none' }}>
+                                                    {formatAddress(ev.txHash)} <span style={{ fontSize: '12px' }}>↗</span>
+                                                </a>
+                                            ) : (
+                                                <span>-</span>
+                                            )}
+                                        </div>
+                                    </React.Fragment>
+                                ))}
+                            </div>
+                        ) : (
+                            <div style={{ padding: '8px 0' }}>No activity yet</div>
+                        )}
+                    </div>
+                )}
+            </div>
 
             <div style={{ marginTop: '24px', padding: '16px', background: 'rgba(255, 255, 255, 0.05)', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.1)' }}>
                 <div onClick={() => setDetailsOpen(!detailsOpen)} style={{ fontSize: '14px', fontWeight: '600', color: '#fff', marginBottom: detailsOpen ? '12px' : 0, display: 'flex', justifyContent: 'space-between', cursor: 'pointer' }}>
@@ -485,22 +545,26 @@ const MintedArtworkDetail = ({ artwork }) => {
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', alignItems: 'center' }}>
                             <span>Transaction:</span>
-                            {artwork.transaction_hash ? (
+                            { (artwork.transaction_hash || artwork.proposal?.nft_transaction_hash) ? (
                                 <a 
-                                    href={`https://sepolia.etherscan.io/tx/${artwork.transaction_hash}`}
+                                    href={`https://sepolia.etherscan.io/tx/${artwork.transaction_hash || artwork.proposal?.nft_transaction_hash}`}
                                     target="_blank" 
                                     rel="noopener noreferrer"
                                     style={{ color: '#8b5cf6', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '4px' }}
                                 >
-                                    {formatAddress(artwork.transaction_hash)}
+                                    {formatAddress(artwork.transaction_hash || artwork.proposal?.nft_transaction_hash)}
                                     <span style={{ fontSize: '12px' }}>↗</span>
                                 </a>
                             ) : (
-                                <span>N/A</span>
+                                <span>-</span>
                             )}
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
                             <span>Creator:</span>
+                            <span>{artwork.user?.display_name || artwork.User?.display_name || 'Unknown'}</span>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
+                            <span>Artist Address:</span>
                             <span>{formatAddress(artwork.artist_address || artwork.proposal?.artist_wallet_address || artwork.creator_address || artwork.owner_address)}</span>
                         </div>
                     </div>
@@ -667,6 +731,8 @@ const NFTDetailPage = ({ isModal }) => {
     const [isMinting, setIsMinting] = useState(false);
     // 탭 상태 제거
     const [error, setError] = useState(null);
+    const [marketHistory, setMarketHistory] = useState([]);
+    const [historyLoading, setHistoryLoading] = useState(false);
 
     useEffect(() => {
         const fetchData = async () => {
@@ -706,6 +772,15 @@ const NFTDetailPage = ({ isModal }) => {
                             const l = await getListing(nftDetail.nft.token_id);
                             setListingInfo(l.success ? l.listing : null);
                         } catch {}
+                        try {
+                            if (nftDetail.nft && (nftDetail.nft.token_id !== null && nftDetail.nft.token_id !== undefined)) {
+                                setHistoryLoading(true);
+                                const h = await getListingHistory(nftDetail.nft.token_id);
+                                if (h.success) setMarketHistory(h.history || []);
+                            }
+                        } catch {} finally {
+                            setHistoryLoading(false);
+                        }
                     } catch (e) {
                         console.log('NFT detail fetch fallback failed:', e.message);
                     }
@@ -903,11 +978,48 @@ const NFTDetailPage = ({ isModal }) => {
         }
     };
 
+    const handleBuy = async () => {
+        if (!nft || nft.token_id === null || nft.token_id === undefined) {
+            alert('NFT 정보를 찾을 수 없습니다.');
+            return;
+        }
+        let password = '';
+        try {
+            if (currentUser?.login_type === 'google') {
+                password = window.prompt('Google 지갑 비밀번호를 입력하세요 (빈칸이면 취소)') || '';
+                if (!password) return;
+            }
+            setListing({ busy: true, msg: 'Buying...' });
+            const res = await buyNFT(nft.token_id, password);
+            if (res.success) {
+                alert('구매 완료!');
+                try {
+                    const l = await getListing(nft.token_id);
+                    setListingInfo(l.success ? l.listing : null);
+                } catch {}
+                try {
+                    setHistoryLoading(true);
+                    const h = await getListingHistory(nft.token_id);
+                    if (h.success) setMarketHistory(h.history || []);
+                } catch {} finally {
+                    setHistoryLoading(false);
+                }
+            } else {
+                alert('구매 실패: ' + (res.error || 'Buy failed'));
+            }
+        } catch (e) {
+            console.error(e);
+            alert('구매 실패: ' + (e.message || 'Buy error'));
+        } finally {
+            setListing({ busy: false, msg: '' });
+        }
+    };
+
     const renderArtworkDetail = () => {
         if (!artwork) return null;
         
         if (artwork.status === 'minted') {
-            return <MintedArtworkDetail artwork={artwork} />;
+            return <MintedArtworkDetail artwork={artwork} listingInfo={listingInfo} marketHistory={marketHistory} historyLoading={historyLoading} />;
         } else if (artwork.status === 'failed') {
             return <FailedArtworkDetail artwork={artwork} />;
         } else {
@@ -985,7 +1097,7 @@ const NFTDetailPage = ({ isModal }) => {
                                       {listing.busy ? 'Listing...' : 'List for sale'}
                                     </PrimaryButton>
                                   )}
-                                  {/* 이미 리스팅된 경우: 내 리스팅이면 취소 버튼, 아니면 배지 */}
+                                  {/* 이미 리스팅된 경우: 내 리스팅이면 취소 버튼, 아니면 Buy 버튼 */}
                                   {(artwork.token_id !== null && artwork.token_id !== undefined) && listingInfo && listingInfo.active && (() => {
                                     const myAddr = String((currentUser?.eoa_address || currentUser?.wallet_address) || '').toLowerCase();
                                     const seller = String(listingInfo?.seller || '').toLowerCase();
@@ -995,7 +1107,9 @@ const NFTDetailPage = ({ isModal }) => {
                                         {listing.busy ? 'Cancelling...' : 'Cancel listing'}
                                       </PrimaryButton>
                                     ) : (
-                                      <span style={{ color: '#22c55e', fontSize: 13 }}>Listed</span>
+                                      <PrimaryButton onClick={handleBuy} disabled={listing.busy} style={{ background: '#22c55e' }}>
+                                        {listing.busy ? 'Processing...' : 'Buy'}
+                                      </PrimaryButton>
                                     );
                                   })()}
                                   {artwork.status === 'approved' && artwork.proposal && (

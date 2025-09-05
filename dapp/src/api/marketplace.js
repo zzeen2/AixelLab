@@ -50,4 +50,9 @@ export const buyNFT = async (tokenId, password) => {
 export const getEthBalance = async (address) => {
   const res = await axios.get(`${API_BASE}/marketplace/eth-balance`, { params: { address }, withCredentials: true });
   return res.data;
+};
+
+export const getListingHistory = async (tokenId) => {
+  const res = await axios.get(`${API_BASE}/marketplace/listing/${tokenId}/history`, { withCredentials: true });
+  return res.data;
 }; 
