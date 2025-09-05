@@ -1424,13 +1424,16 @@ const createUserOperationForMinting = async (proposalId, artistWalletAddress, ti
 const getListingHistory = async (tokenId) => {
     if (!marketplace) return { success: false, error: 'Marketplace not initialized' };
     try {
-        const fromBlock = Number(process.env.MARKETPLACE_DEPLOY_BLOCK || 0);
-        const iface = marketplace.interface;
-        const tokenTopic = ethers.hexZeroPad(ethers.toBeHex(tokenId), 32);
+        const latestBlock = await provider.getBlockNumber();
+        const fallbackFrom = Math.max(latestBlock - 200000, 0); // ~200k blocks fallback
+        const envBlock = Number(process.env.MARKETPLACE_DEPLOY_BLOCK || 0);
+        const fromBlock = Number.isFinite(envBlock) && envBlock > 0 ? envBlock : fallbackFrom;
+        const iface = new ethers.Interface(global.MARKETPLACE_ABI);
+        const tokenTopic = ethers.zeroPadValue(ethers.toBeHex(tokenId), 32);
 
-        const listedTopic = iface.getEventTopic('Listed');
-        const canceledTopic = iface.getEventTopic('Canceled');
-        const boughtTopic = iface.getEventTopic('Bought');
+        const listedTopic = ethers.id('Listed(uint256,address,uint256)');
+        const canceledTopic = ethers.id('Canceled(uint256,address)');
+        const boughtTopic = ethers.id('Bought(uint256,address,address,uint256,uint256)');
 
         const filters = [
             { topic0: listedTopic, type: 'LISTED' },
@@ -1440,48 +1443,52 @@ const getListingHistory = async (tokenId) => {
 
         const allLogs = [];
         for (const f of filters) {
-            const logs = await provider.getLogs({
-                address: MARKETPLACE_ADDRESS,
-                topics: [f.topic0, tokenTopic],
-                fromBlock,
-                toBlock: 'latest'
-            });
-            for (const log of logs) {
-                try {
-                    const parsed = iface.parseLog({ topics: log.topics, data: log.data });
-                    const args = parsed.args;
-                    if (f.type === 'LISTED') {
-                        allLogs.push({
-                            type: 'LISTED',
-                            tokenId: Number(args[0]),
-                            seller: String(args[1]),
-                            priceUnits: args[2].toString(),
-                            txHash: log.transactionHash,
-                            blockNumber: log.blockNumber
-                        });
-                    } else if (f.type === 'CANCELED') {
-                        allLogs.push({
-                            type: 'CANCELED',
-                            tokenId: Number(args[0]),
-                            seller: String(args[1]),
-                            priceUnits: null,
-                            txHash: log.transactionHash,
-                            blockNumber: log.blockNumber
-                        });
-                    } else if (f.type === 'BOUGHT') {
-                        allLogs.push({
-                            type: 'BOUGHT',
-                            tokenId: Number(args[0]),
-                            buyer: String(args[1]),
-                            seller: String(args[2]),
-                            priceUnits: args[3].toString(),
-                            txHash: log.transactionHash,
-                            blockNumber: log.blockNumber
-                        });
+            try {
+                const logs = await provider.getLogs({
+                    address: MARKETPLACE_ADDRESS,
+                    topics: [f.topic0, tokenTopic],
+                    fromBlock,
+                    toBlock: 'latest'
+                });
+                for (const log of logs) {
+                    try {
+                        const parsed = iface.parseLog({ topics: log.topics, data: log.data });
+                        const args = parsed.args;
+                        if (f.type === 'LISTED') {
+                            allLogs.push({
+                                type: 'LISTED',
+                                tokenId: Number(args[0]),
+                                seller: String(args[1]),
+                                priceUnits: args[2].toString(),
+                                txHash: log.transactionHash,
+                                blockNumber: log.blockNumber
+                            });
+                        } else if (f.type === 'CANCELED') {
+                            allLogs.push({
+                                type: 'CANCELED',
+                                tokenId: Number(args[0]),
+                                seller: String(args[1]),
+                                priceUnits: null,
+                                txHash: log.transactionHash,
+                                blockNumber: log.blockNumber
+                            });
+                        } else if (f.type === 'BOUGHT') {
+                            allLogs.push({
+                                type: 'BOUGHT',
+                                tokenId: Number(args[0]),
+                                buyer: String(args[1]),
+                                seller: String(args[2]),
+                                priceUnits: args[3].toString(),
+                                txHash: log.transactionHash,
+                                blockNumber: log.blockNumber
+                            });
+                        }
+                    } catch (e) {
+                        console.error('parseLog failed:', e);
                     }
-                } catch (e) {
-                    console.error('parseLog failed:', e);
                 }
+            } catch (scanErr) {
+                console.error('getLogs failed:', scanErr);
             }
         }
 
@@ -1503,7 +1510,8 @@ const getListingHistory = async (tokenId) => {
         return { success: true, history: allLogs };
     } catch (e) {
         console.error('getListingHistory error:', e);
-        return { success: false, error: e.message };
+        // Graceful fallback on provider/rate-limit errors
+        return { success: true, history: [] };
     }
 };
 

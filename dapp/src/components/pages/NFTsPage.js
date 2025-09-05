@@ -2,8 +2,9 @@ import React, { useState, useEffect } from 'react';
 import styled from 'styled-components';
 import { useNavigate } from 'react-router-dom';
 import { MainTemplate } from '../templates';
-import { getMintedNFTs } from '../../api/user';
 import { getAllListings, buyNFT } from '../../api/marketplace';
+import { getMintedNFTs } from '../../api/user';
+import { getCurrentUser } from '../../api/auth';
 
 // 헤더 컴포넌트
 const Header = styled.div`
@@ -335,6 +336,7 @@ const NFTsPage = () => {
   const [sortBy, setSortBy] = useState('latest');
   const [selectedCategories, setSelectedCategories] = useState([]);
   const [priceRange, setPriceRange] = useState({ min: '', max: '' });
+  const [currentUser, setCurrentUser] = useState(null);
   const navigate = useNavigate();
 
   const categories = [
@@ -364,21 +366,31 @@ const NFTsPage = () => {
   const handleBuyNFT = async (nft) => {
     try {
       console.log('NFT 구매 시작:', nft);
-      
-      // 비밀번호 입력 받기 (Google 사용자용)
-      const password = prompt('NFT를 구매하려면 비밀번호를 입력하세요:');
-      if (!password) {
-        alert('비밀번호를 입력해주세요.');
-        return;
+      // 로그인 타입 확인 (google만 비밀번호 필요)
+      let loginType = currentUser?.login_type;
+      if (!loginType) {
+        try {
+          const me = await getCurrentUser();
+          if (me?.success) loginType = me.user?.login_type;
+        } catch {}
       }
-      
-      // 구매 API 호출
+
+      let password = '';
+      if (loginType === 'google') {
+        password = prompt('NFT를 구매하려면 비밀번호를 입력하세요:') || '';
+        if (!password) {
+          alert('비밀번호를 입력해주세요.');
+          return;
+        }
+      }
+
+      // 구매 API 호출 (MetaMask는 비밀번호 없이 진행)
       const response = await buyNFT(nft.tokenId, password);
       
       if (response.success) {
         alert(`NFT #${nft.tokenId} 구매가 완료되었습니다!`);
-        // 페이지 새로고침
-        window.location.reload();
+        // 프로필 Purchased 탭으로 이동
+        navigate('/profile?tab=mynfts&sub=purchased', { replace: true });
       } else {
         alert(`구매 실패: ${response.error}`);
       }
@@ -395,36 +407,43 @@ const NFTsPage = () => {
         setLoading(true);
         setError(null);
         
-        // 백엔드에서 직접 민팅된 NFT 목록 가져오기
-        const response = await fetch('http://localhost:4000/voting/minted-nfts', {
-          credentials: 'include'
-        });
-        
-        if (response.ok) {
-          const mintedNFTs = await response.json();
-          console.log('민팅된 NFT들:', mintedNFTs);
-          
-          // NFT 데이터 변환
-          const nftData = mintedNFTs.map(nft => ({
-            id: nft.id,
-            title: nft.title,
-            price: 'Not Listed', // 기본값
-            priceUnits: '0',
-            image: nft.image_url || '🎨',
-            creator: nft.artist_name || 'Unknown',
-            tokenId: nft.token_id,
-            seller: null,
-            isListed: false,
-            status: nft.status,
-            createdAt: nft.created_at,
-            description: nft.description
-          }));
-          
-          setNfts(nftData);
-          setFilteredNFTs(nftData);
-        } else {
-          throw new Error('NFT 데이터를 가져오는데 실패했습니다');
-        }
+        // 민팅된 NFT 목록 API 사용
+        const minted = await getMintedNFTs();
+        if (!minted?.success) throw new Error('minted API failed');
+
+        const base = (minted.minted_nfts || []).map(nft => ({
+          id: nft.id,
+          title: nft.title,
+          price: 'Not Listed',
+          priceUnits: '0',
+          image: nft.image_url || nft.image_ipfs_uri || nft.image || nft.thumbnail || '🎨',
+          creator: nft.user?.display_name || 'Unknown',
+          tokenId: nft.token_id,
+          seller: null,
+          isListed: false,
+          status: nft.status,
+          createdAt: nft.created_at,
+          description: nft.description
+        }));
+
+        // 리스팅 가격 병합
+        try {
+          const listingsRes = await getAllListings();
+          const byToken = new Map((listingsRes.listings || []).map(l => [Number(l.tokenId), l]));
+          for (const item of base) {
+            if (item.tokenId !== null && item.tokenId !== undefined && byToken.has(Number(item.tokenId))) {
+              const l = byToken.get(Number(item.tokenId));
+              item.isListed = true;
+              item.seller = l.seller;
+              item.priceUnits = String(l.price);
+              const n = Number(l.price);
+              item.price = Number.isFinite(n) ? `${(n/1e6).toLocaleString(undefined, { maximumFractionDigits: 6 })} AXC` : 'Not Listed';
+            }
+          }
+        } catch {}
+
+        setNfts(base);
+        setFilteredNFTs(base);
       } catch (error) {
         console.error('Failed to fetch NFTs:', error);
         setError(error.message || 'NFT 데이터를 불러오는데 실패했습니다');
@@ -436,6 +455,16 @@ const NFTsPage = () => {
     };
 
     fetchNFTs();
+  }, []);
+
+  // 현재 사용자 정보 로드
+  useEffect(() => {
+    (async () => {
+      try {
+        const me = await getCurrentUser();
+        if (me?.success) setCurrentUser(me.user);
+      } catch {}
+    })();
   }, []);
 
   useEffect(() => {

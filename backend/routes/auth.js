@@ -138,6 +138,21 @@ router.post('/metamask/verify', async (req, res) => {
             });
         }
 
+        // 최초 로그인 시 AXC 100 환영 지급 (스마트 계정 기준)
+        if (created) {
+            try {
+                const contractManager = require('../utils/contractManager');
+                const welcome = await contractManager.grantWelcomeAxc(walletAddress, '100');
+                if (welcome.success) {
+                    console.log(`🎁 AXC 100 지급 완료 (MetaMask) → ${welcome.account}`);
+                } else {
+                    console.log('AXC 지급 실패(MetaMask):', welcome.error);
+                }
+            } catch (e) {
+                console.log('AXC 지급 처리 중 오류(MetaMask):', e.message);
+            }
+        }
+
         // 세션에 사용자 정보 저장
         req.session.user = {
             id: user.id,

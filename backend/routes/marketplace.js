@@ -377,9 +377,21 @@ router.post('/buy', async (req, res) => {
         
         console.log('저장할 NFT 데이터:', nftData);
         
-        // DB에 저장
-        const newNFT = await db.Artwork.create(nftData);
-        console.log('NFT DB 저장 완료:', newNFT.id);
+        // DB에 저장: token_id는 UNIQUE이므로 기존 레코드가 있으면 업데이트, 없으면 생성
+        const existing = await db.Artwork.findOne({ where: { token_id: tokenId } });
+        if (existing) {
+          await existing.update({
+            owner_address: buyerSmartAccount.smartAccount,
+            is_purchased: true,
+            purchase_date: new Date(),
+            purchase_transaction_hash: result.transactionHash,
+            status: 'minted'
+          });
+          console.log('기존 NFT 레코드 업데이트 완료 (token_id):', tokenId);
+        } else {
+          const newNFT = await db.Artwork.create(nftData);
+          console.log('NFT DB 저장 완료:', newNFT.id);
+        }
         
         // 구매자 정보 업데이트
         if (currentUser && currentUser.user) {

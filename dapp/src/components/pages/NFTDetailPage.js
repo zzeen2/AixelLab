@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import styled from 'styled-components';
 import { ethers } from 'ethers';
 import { getArtworkDetail, getNFTDetail } from '../../api/user';
-import { listNFT, getListing, cancelListing, getListingHistory, buyNFT } from '../../api/marketplace';
+import { listNFT, getListing, cancelListing, getListingHistory, buyNFT, getSmartAccountPredict } from '../../api/marketplace';
 import { getCurrentUser } from '../../api/auth';
 import { executeMinting, getUserOpHash, createUserOperation } from '../../api/voting';
 import NFTDetailTemplate from '../templates/NFTDetailTemplate';
@@ -733,6 +733,7 @@ const NFTDetailPage = ({ isModal }) => {
     const [error, setError] = useState(null);
     const [marketHistory, setMarketHistory] = useState([]);
     const [historyLoading, setHistoryLoading] = useState(false);
+    const [mySmartAccount, setMySmartAccount] = useState(null);
 
     useEffect(() => {
         const fetchData = async () => {
@@ -802,6 +803,18 @@ const NFTDetailPage = ({ isModal }) => {
             } catch {}
         })();
     }, []);
+
+    // 현재 사용자의 Smart Account 예측 주소 가져오기 (셀러 비교용)
+    useEffect(() => {
+        const eoa = (currentUser?.eoa_address || currentUser?.wallet_address || '').trim();
+        if (!eoa) return;
+        (async () => {
+            try {
+                const res = await getSmartAccountPredict(eoa);
+                if (res?.success && res.smartAccount) setMySmartAccount(res.smartAccount);
+            } catch {}
+        })();
+    }, [currentUser]);
 
     useEffect(() => {
         if (artwork) {
@@ -1004,6 +1017,8 @@ const NFTDetailPage = ({ isModal }) => {
                 } catch {} finally {
                     setHistoryLoading(false);
                 }
+                // 프로필 Purchased 탭으로 이동해 즉시 반영
+                navigate('/profile?tab=mynfts&sub=purchased', { replace: true });
             } else {
                 alert('구매 실패: ' + (res.error || 'Buy failed'));
             }
@@ -1020,6 +1035,9 @@ const NFTDetailPage = ({ isModal }) => {
         
         if (artwork.status === 'minted') {
             return <MintedArtworkDetail artwork={artwork} listingInfo={listingInfo} marketHistory={marketHistory} historyLoading={historyLoading} />;
+        } else if (artwork.status === 'approved') {
+            // 민팅 전(approved)에는 투표 히스토리 중심 모달을 사용
+            return <VotingArtworkDetail artwork={artwork} />;
         } else if (artwork.status === 'failed') {
             return <FailedArtworkDetail artwork={artwork} />;
         } else {
@@ -1099,9 +1117,13 @@ const NFTDetailPage = ({ isModal }) => {
                                   )}
                                   {/* 이미 리스팅된 경우: 내 리스팅이면 취소 버튼, 아니면 Buy 버튼 */}
                                   {(artwork.token_id !== null && artwork.token_id !== undefined) && listingInfo && listingInfo.active && (() => {
-                                    const myAddr = String((currentUser?.eoa_address || currentUser?.wallet_address) || '').toLowerCase();
                                     const seller = String(listingInfo?.seller || '').toLowerCase();
-                                    const isMyListing = !!myAddr && !!seller && myAddr === seller;
+                                    const myCandidates = [
+                                      String(mySmartAccount || '').toLowerCase(),
+                                      String(currentUser?.eoa_address || '').toLowerCase(),
+                                      String(currentUser?.wallet_address || '').toLowerCase()
+                                    ].filter(Boolean);
+                                    const isMyListing = !!seller && myCandidates.some(a => a === seller);
                                     return isMyListing ? (
                                       <PrimaryButton onClick={handleCancelListing} disabled={listing.busy} style={{ background: '#ef4444' }}>
                                         {listing.busy ? 'Cancelling...' : 'Cancel listing'}
@@ -1112,7 +1134,8 @@ const NFTDetailPage = ({ isModal }) => {
                                       </PrimaryButton>
                                     );
                                   })()}
-                                  {artwork.status === 'approved' && artwork.proposal && (
+                                  {/* token_id가 없고, 승인 상태일 때만 민팅 버튼 노출 */}
+                                  {((artwork.token_id === null || artwork.token_id === undefined) && artwork.status === 'approved' && artwork.proposal) && (
                                     <PrimaryButton 
                                       onClick={() => handleMinting(artwork.proposal.id)}
                                       disabled={isMinting}
