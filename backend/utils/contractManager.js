@@ -44,7 +44,7 @@ const smartAccountCache = new Map();
 
 const initialize = async () => {
     try {
-        provider = new ethers.JsonRpcProvider(process.env.RPC_URL);
+        provider = new ethers.JsonRpcProvider(process.env.RPC_URL, { name: 'sepolia', chainId: 11155111 });
         serverWallet = new ethers.Wallet(process.env.PRIVATE_KEY, provider);
         
         const artifactsPath = path.join(__dirname, '../../contracts/artifacts/contracts');

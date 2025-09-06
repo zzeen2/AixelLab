@@ -326,59 +326,43 @@ router.get('/listings', async (req, res) => {
 router.post('/buy', async (req, res) => {
   try {
     const currentUser = await getCurrentUser(req);
-    if (!currentUser) return res.status(401).json({ error: 'Authentication required' });
+    if (!currentUser && !req.session?.user) return res.status(401).json({ error: 'Authentication required' });
 
-    const { tokenId, password } = req.body;
+    const { tokenId, password, signature } = req.body;
     if (tokenId === undefined) return res.status(400).json({ error: 'tokenId is required' });
 
-    const userType = currentUser.loginType === 'google' ? 'google' : 'metamask';
+    // 로그인 타입 및 주소 소스 안전화 (MetaMask 세션 대응)
+    const loginTypeSrc = currentUser?.loginType || req.session?.user?.login_type;
+    const userType = loginTypeSrc === 'google' ? 'google' : 'metamask';
+
     let signerOrSig = null;
     if (userType === 'google' && password) {
       const { createPasswordBasedWallet } = require('../utils/walletGenerator');
       signerOrSig = createPasswordBasedWallet(currentUser.user.google_id, password);
-    } else if (userType === 'metamask' && req.body.signature) {
-      signerOrSig = req.body.signature;
+    } else if (userType === 'metamask' && signature) {
+      signerOrSig = signature;
     }
 
+    const baseUser = currentUser?.user || req.session?.user || {};
     const rawAddress = userType === 'google'
-      ? (currentUser.user.eoa_address || currentUser.user.wallet_address)
-      : (currentUser.user.wallet_address || currentUser.user.eoa_address);
+      ? (baseUser.eoa_address || baseUser.wallet_address)
+      : (baseUser.wallet_address || baseUser.eoa_address);
     let buyerAddress;
     try { buyerAddress = ethers.getAddress(String(rawAddress || '')); } catch { return res.status(400).json({ error: `invalid address: ${rawAddress}` }); }
     
     const result = await contractManager.buyNFT(buyerAddress, Number(tokenId), signerOrSig, userType);
     if (!result.success) return res.status(500).json({ error: result.error || 'Buy failed' });
 
-    // 구매 완료 후 DB에 NFT 정보 저장
+    // 구매 완료 후 DB에 NFT 정보 저장 (upsert by token_id)
     try {
       console.log('=== 구매 완료 후 DB 저장 시작 ===');
-      
-      // 구매자의 Smart Account 주소 가져오기
       const buyerSmartAccount = await contractManager.getOrCreateSmartAccount(buyerAddress);
       if (!buyerSmartAccount.success) {
         console.error('구매자 Smart Account 조회 실패:', buyerSmartAccount.error);
       } else {
         console.log('구매자 Smart Account:', buyerSmartAccount.smartAccount);
-        
-        // NFT 메타데이터 가져오기 (간단한 정보)
-        const nftData = {
-          title: `NFT #${tokenId}`,
-          description: '구매한 NFT',
-          image_ipfs_uri: '🎨', // 기본 이미지
-          status: 'minted',
-          token_id: tokenId,
-          contract_address: process.env.ARTWORK_NFT_ADDRESS,
-          creator: buyerSmartAccount.smartAccount, // 구매자가 소유자
-          owner_address: buyerSmartAccount.smartAccount,
-          is_purchased: true,
-          purchase_date: new Date(),
-          purchase_transaction_hash: result.transactionHash
-        };
-        
-        console.log('저장할 NFT 데이터:', nftData);
-        
-        // DB에 저장: token_id는 UNIQUE이므로 기존 레코드가 있으면 업데이트, 없으면 생성
-        const existing = await db.Artwork.findOne({ where: { token_id: tokenId } });
+        const tokenNum = Number(tokenId);
+        const existing = await db.Artwork.findOne({ where: { token_id: tokenNum } });
         if (existing) {
           await existing.update({
             owner_address: buyerSmartAccount.smartAccount,
@@ -387,13 +371,25 @@ router.post('/buy', async (req, res) => {
             purchase_transaction_hash: result.transactionHash,
             status: 'minted'
           });
-          console.log('기존 NFT 레코드 업데이트 완료 (token_id):', tokenId);
+          console.log('기존 NFT 레코드 업데이트 완료 (token_id):', tokenNum);
         } else {
+          const nftData = {
+            title: `NFT #${tokenNum}`,
+            description: '구매한 NFT',
+            image_ipfs_uri: '🎨',
+            status: 'minted',
+            token_id: tokenNum,
+            contract_address: process.env.ARTWORK_NFT_ADDRESS,
+            creator: buyerSmartAccount.smartAccount,
+            owner_address: buyerSmartAccount.smartAccount,
+            is_purchased: true,
+            purchase_date: new Date(),
+            purchase_transaction_hash: result.transactionHash
+          };
           const newNFT = await db.Artwork.create(nftData);
           console.log('NFT DB 저장 완료:', newNFT.id);
         }
-        
-        // 구매자 정보 업데이트
+
         if (currentUser && currentUser.user) {
           await currentUser.user.update({ 
             smart_account_address: buyerSmartAccount.smartAccount 
@@ -401,15 +397,47 @@ router.post('/buy', async (req, res) => {
           console.log('구매자 Smart Account 주소 업데이트 완료');
         }
       }
-    } catch (dbError) {
-      console.error('DB 저장 실패:', dbError);
-      // DB 저장 실패해도 구매는 성공했으므로 계속 진행
+    } catch (e) {
+      console.error('구매 후 DB 반영 오류:', e);
     }
 
-    res.json({ success: true, transactionHash: result.transactionHash });
+    return res.json({ success: true, transactionHash: result.transactionHash });
   } catch (e) {
     console.error('buy error:', e);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// 구매 동기화(백필): 온체인 ownerOf로 DB 소유자/구매 상태 보정
+router.post('/sync-purchase/:tokenId', async (req, res) => {
+  try {
+    const tokenId = Number(req.params.tokenId);
+    if (!Number.isFinite(tokenId)) return res.status(400).json({ success: false, message: 'invalid tokenId' });
+    const ownerRes = await contractManager.getNFTOwner(tokenId);
+    if (!ownerRes.success) return res.status(500).json({ success: false, message: ownerRes.error });
+    const owner = String(ownerRes.owner);
+
+    const existing = await db.Artwork.findOne({ where: { token_id: tokenId } });
+    if (existing) {
+      await existing.update({ owner_address: owner, is_purchased: true, status: 'minted', purchase_date: new Date() });
+      return res.json({ success: true, updated: true, tokenId, owner });
+    } else {
+      const newNFT = await db.Artwork.create({
+        title: `NFT #${tokenId}`,
+        description: '구매 동기화',
+        image_ipfs_uri: '🎨',
+        status: 'minted',
+        token_id: tokenId,
+        owner_address: owner,
+        is_purchased: true,
+        purchase_date: new Date(),
+        contract_address: process.env.ARTWORK_NFT_ADDRESS
+      });
+      return res.json({ success: true, created: true, tokenId, owner, id: newNFT.id });
+    }
+  } catch (e) {
+    console.error('sync-purchase error:', e);
+    res.status(500).json({ success: false, message: 'Internal server error' });
   }
 });
 

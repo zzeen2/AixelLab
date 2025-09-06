@@ -1017,8 +1017,8 @@ const NFTDetailPage = ({ isModal }) => {
                 } catch {} finally {
                     setHistoryLoading(false);
                 }
-                // 프로필 Purchased 탭으로 이동해 즉시 반영
-                navigate('/profile?tab=mynfts&sub=purchased', { replace: true });
+                // 프로필 Purchased 탭으로 이동 + refresh 쿼리로 재조회 유도
+                navigate('/profile?tab=mynfts&sub=purchased&refresh=true', { replace: true });
             } else {
                 alert('구매 실패: ' + (res.error || 'Buy failed'));
             }

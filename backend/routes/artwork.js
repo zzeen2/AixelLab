@@ -734,6 +734,30 @@ router.get('/user/nfts', isAuthenticated, async (req, res) => {
     }
 });
 
+// 디버그: token_id로 단일 아트워크 조회
+router.get('/by-token/:tokenId', async (req, res) => {
+    try {
+        const tokenId = Number(req.params.tokenId);
+        if (!Number.isFinite(tokenId)) return res.status(400).json({ success: false, message: 'invalid tokenId' });
+        const art = await db.Artwork.findOne({ where: { token_id: tokenId } });
+        if (!art) return res.status(404).json({ success: false, message: 'not found' });
+        return res.json({
+            success: true,
+            artwork: {
+                id: art.id,
+                token_id: art.token_id,
+                status: art.status,
+                is_purchased: !!art.is_purchased,
+                owner_address: art.owner_address,
+                purchase_transaction_hash: art.purchase_transaction_hash,
+                updated_at: art.updatedAt
+            }
+        });
+    } catch (e) {
+        return res.status(500).json({ success: false, message: e.message });
+    }
+});
+
 
 // NFT 상세 정보 조회
 router.get('/nft/:id', async (req, res) => {

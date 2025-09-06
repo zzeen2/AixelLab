@@ -845,6 +845,7 @@ const ProfilePage = () => {
     useEffect(() => {
         const urlParams = new URLSearchParams(location.search);
         const refreshParam = urlParams.get('refresh');
+        const tab = urlParams.get('tab');
         if (refreshParam === 'true') {
             setTimeout(async () => {
                 try {
@@ -858,6 +859,9 @@ const ProfilePage = () => {
                             }
                         }
                         setListingByToken(map);
+                    }
+                    if (tab === 'mynfts') {
+                        await fetchMintedNFTs();
                     }
                 } catch (e) {
                     console.error('Refresh - getAllListings failed:', e);
