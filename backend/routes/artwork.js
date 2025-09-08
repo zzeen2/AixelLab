@@ -841,3 +841,53 @@ router.get('/nft/:id', async (req, res) => {
 });
 
 module.exports = router; 
+ 
+// 아래 라우트는 위에서 export 후 추가되지만 Express에서 정상 등록됩니다.
+// 민팅된 작품의 token_id를 온체인 상태로 동기화(백필)
+router.post('/sync-minted', async (req, res) => {
+    try {
+        const { scanLimit } = req.body || {};
+        const ethers = require('ethers');
+        const path = require('path');
+        const fs = require('fs');
+        const dbAny = require('../models');
+
+        const provider = new ethers.JsonRpcProvider(process.env.RPC_URL, { name: 'sepolia', chainId: 11155111 });
+        const artifactsPath = path.join(__dirname, '../../contracts/artifacts/contracts');
+        const artworkNFTAbi = JSON.parse(fs.readFileSync(path.join(artifactsPath, 'ArtworkNFT.sol/ArtworkNFT.json'))).abi;
+        const nft = new ethers.Contract(process.env.ARTWORK_NFT_ADDRESS, artworkNFTAbi, provider);
+
+        const total = Number(await nft.getTotalSupply());
+        const maxScan = Math.min(Math.max(Number(scanLimit) || 500, 1), 2000);
+        const start = Math.max(total - maxScan, 0);
+
+        // proposalId -> tokenId 맵 생성
+        const proposalToToken = new Map();
+        for (let i = total - 1; i >= start; i--) {
+            try {
+                const info = await nft.getArtworkInfo(i);
+                const pid = Number(info.proposalId);
+                if (!proposalToToken.has(pid)) proposalToToken.set(pid, i);
+            } catch (_) {}
+        }
+
+        const updated = [];
+        const arts = await dbAny.Artwork.findAll({ where: { status: 'minted' }, order: [['updatedAt','DESC']], limit: 1000 });
+        for (const art of arts) {
+            if (art.token_id != null) continue;
+            const pid = art.proposal_id;
+            if (!pid) continue;
+            const tk = proposalToToken.get(Number(pid));
+            if (tk === undefined) continue;
+            try {
+                await art.update({ token_id: tk });
+                updated.push({ id: art.id, token_id: tk });
+            } catch (_) {}
+        }
+
+        return res.json({ success: true, updated, scanned: { start, end: total - 1, total } });
+    } catch (e) {
+        console.error('sync-minted error:', e);
+        return res.status(500).json({ success: false, message: e.message });
+    }
+});

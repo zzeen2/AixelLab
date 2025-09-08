@@ -142,38 +142,7 @@ router.post('/cancel', async (req, res) => {
   }
 });
 
-// 구매
-router.post('/buy', async (req, res) => {
-  try {
-    const currentUser = await getCurrentUser(req);
-    if (!currentUser) return res.status(401).json({ error: 'Authentication required' });
-
-    const { tokenId, password } = req.body;
-    if (tokenId === undefined) return res.status(400).json({ error: 'tokenId is required' });
-
-    const userType = currentUser.loginType === 'google' ? 'google' : 'metamask';
-    let signerOrSig = null;
-    if (userType === 'google' && password) {
-      const { createPasswordBasedWallet } = require('../utils/walletGenerator');
-      signerOrSig = createPasswordBasedWallet(currentUser.user.google_id, password);
-    } else if (userType === 'metamask' && req.body.signature) {
-      signerOrSig = req.body.signature;
-    }
-
-    const rawAddress = userType === 'google'
-      ? (currentUser.user.eoa_address || currentUser.user.wallet_address)
-      : (currentUser.user.wallet_address || currentUser.user.eoa_address);
-    let buyerAddress;
-    try { buyerAddress = ethers.getAddress(String(rawAddress || '')); } catch { return res.status(400).json({ error: `invalid address: ${rawAddress}` }); }
-    const result = await contractManager.buyOnMarketplace(buyerAddress, Number(tokenId), signerOrSig, userType);
-    if (!result.success) return res.status(500).json({ error: result.error || 'Buy failed' });
-
-    res.json({ success: true, transactionHash: result.transactionHash });
-  } catch (e) {
-    console.error('buy error:', e);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+// 구매 (통합)
 
 // AXC 잔액 조회 (address는 Smart Account 주소 권장)
 router.get('/balance', async (req, res) => {
@@ -250,6 +219,9 @@ router.get('/smart-account/predict', async (req, res) => {
 router.get('/listing/:tokenId', async (req, res) => {
   try {
     const tokenId = Number(req.params.tokenId);
+    if (!Number.isFinite(tokenId)) {
+      return res.json({ success: true, listing: null });
+    }
     const result = await contractManager.getListing(tokenId);
     if (!result.success) return res.status(500).json({ error: result.error });
     res.json({ success: true, listing: result.listing });
@@ -263,6 +235,9 @@ router.get('/listing/:tokenId', async (req, res) => {
 router.get('/listing/:tokenId/history', async (req, res) => {
   try {
     const tokenId = Number(req.params.tokenId);
+    if (!Number.isFinite(tokenId)) {
+      return res.json({ success: true, history: [] });
+    }
     const result = await contractManager.getListingHistory(tokenId);
     if (!result.success) return res.status(500).json({ error: result.error });
     res.json({ success: true, history: result.history });

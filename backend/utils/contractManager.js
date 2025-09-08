@@ -38,9 +38,34 @@ console.log('AXC_ADDRESS:', AXC_ADDRESS);
 console.log('MARKETPLACE_ADDRESS:', MARKETPLACE_ADDRESS);
 
 let provider, serverWallet, artworkNFT, smartAccountFactory, global, axcToken, marketplace;
+// READ TTL 캐시들
+const readCache = {
+    code: new Map(), // key: address.lower -> { at, data }
+    listing: new Map(), // key: tokenId -> { at, data }
+    owner: new Map(), // key: tokenId -> { at, data }
+    axc: new Map() // key: address.lower -> { at, data }
+};
+const TTL = {
+    code: 15000,
+    listing: 10000,
+    owner: 15000,
+    axc: 10000
+};
 
 // EOA → SmartAccount 캐시
 const smartAccountCache = new Map();
+
+// Paymaster 스폰서 등록 결과 TTL 캐시(중복 호출 방지)
+const SPONSOR_TTL_MS = 10 * 60 * 1000; // 10분
+const sponsorCache = new Map(); // key: address(lowercase) => { ok: boolean, at: number }
+
+// Listing history 결과 TTL 캐시(중복 getLogs 방지)
+const LISTING_HISTORY_TTL_MS = 30 * 1000; // 30초
+const listingHistoryCache = new Map(); // key: tokenId(string) => { at: number, data: any[] }
+const inflight = {
+    code: new Map(), // key: address.lower -> Promise<string>
+    history: new Map() // key: tokenId.string -> Promise<any>
+};
 
 const initialize = async () => {
     try {
@@ -125,8 +150,21 @@ const createGoogleUserAccount = async (eoaAddress) => {
                 throw new Error('예측된 주소가 Factory 주소와 같음 - CREATE2 계산 오류');
             }
             
-            // 이미 배포 여부 확인
-            const code = await provider.getCode(predictedAddress);
+            // 이미 배포 여부 확인 (429 대비 재시도)
+            const lower = predictedAddress.toLowerCase();
+            const now = Date.now();
+            let code;
+            const cached = readCache.code.get(lower);
+            if (cached && now - cached.at < TTL.code) {
+                code = cached.data;
+            } else {
+                if (!inflight.code.has(lower)) {
+                    inflight.code.set(lower, rpcCallWithRetry(() => provider.getCode(predictedAddress), { label: 'getCode(predicted)' }));
+                }
+                code = await inflight.code.get(lower);
+                inflight.code.delete(lower);
+                readCache.code.set(lower, { at: now, data: code });
+            }
             if (code === '0x') {
                 console.log('Smart Account 미배포 → 배포 진행');
                 const tx = await smartAccountFactory.createAccount(eoaAddress, userSalt);
@@ -166,9 +204,38 @@ const createGoogleUserAccount = async (eoaAddress) => {
 
 const addUserToPaymaster = async (accountAddress) => {
     try {
+        const lower = String(accountAddress || '').toLowerCase();
+        const now = Date.now();
+        const cached = sponsorCache.get(lower);
+        if (cached && (now - cached.at) < SPONSOR_TTL_MS) {
+            console.log(`[Paymaster] skip(addUser) cached OK for`, lower);
+            return { success: true, cached: true };
+        }
+
+        console.log('[Paymaster] addSponsoredUser start →', accountAddress);
         const paymaster = new ethers.Contract(PAYMASTER_ADDRESS, global.PAYMASTER_ABI, serverWallet);
+
+        // 사전 체크: 이미 등록되었는지 확인
+        let isSponsored = false;
+        try {
+            isSponsored = await paymaster.sponsoredUsers(accountAddress);
+            console.log('[Paymaster] pre-check sponsoredUsers:', isSponsored);
+        } catch (e) {
+            console.log('[Paymaster] pre-check failed:', e.message);
+        }
+        if (isSponsored) {
+            sponsorCache.set(lower, { ok: true, at: now });
+            console.log('[Paymaster] already sponsored → skip tx');
+            return { success: true, already: true };
+        }
+
+        const t0 = Date.now();
         const tx = await paymaster.addSponsoredUser(accountAddress);
-        await tx.wait();
+        const rc = await tx.wait();
+        const ms = Date.now() - t0;
+        console.log(`[Paymaster] addSponsoredUser done hash=${rc.hash} (${ms}ms)`);
+
+        sponsorCache.set(lower, { ok: true, at: Date.now() });
         return { success: true };
     } catch (error) {
         console.error('Error adding user to paymaster:', error);
@@ -179,23 +246,36 @@ const addUserToPaymaster = async (accountAddress) => {
 // 메타마스크 사용자를 Paymaster에 등록
 const addMetaMaskUserToPaymaster = async (userAddress) => {
     try {
-        console.log('메타마스크 사용자를 Paymaster에 등록 중...');
-        console.log('사용자 주소:', userAddress);
-        
+        console.log('[Paymaster][MM] registering →', userAddress);
         const paymaster = new ethers.Contract(PAYMASTER_ADDRESS, global.PAYMASTER_ABI, serverWallet);
-        
-        // 이미 등록되어 있는지 확인
-        const isSponsored = await paymaster.sponsoredUsers(userAddress);
+        const lower = String(userAddress || '').toLowerCase();
+        const now = Date.now();
+        const cached = sponsorCache.get(lower);
+        if (cached && (now - cached.at) < SPONSOR_TTL_MS) {
+            console.log('[Paymaster][MM] skip(addUser) cached OK for', lower);
+            return { success: true };
+        }
+
+        // 이미 등록 여부
+        let isSponsored = false;
+        try {
+            isSponsored = await paymaster.sponsoredUsers(userAddress);
+            console.log('[Paymaster][MM] pre-check sponsoredUsers:', isSponsored);
+        } catch (e) {
+            console.log('[Paymaster][MM] pre-check failed:', e.message);
+        }
         if (isSponsored) {
-            console.log('이미 Paymaster에 등록됨');
+            sponsorCache.set(lower, { ok: true, at: now });
+            console.log('[Paymaster][MM] already sponsored → skip tx');
             return { success: true };
         }
         
-        // Paymaster에 사용자 추가
+        const t0 = Date.now();
         const tx = await paymaster.addSponsoredUser(userAddress);
-        await tx.wait();
-        
-        console.log('메타마스크 사용자 Paymaster 등록 완료');
+        const rc = await tx.wait();
+        const ms = Date.now() - t0;
+        console.log(`[Paymaster][MM] addSponsoredUser done hash=${rc.hash} (${ms}ms)`);
+        sponsorCache.set(lower, { ok: true, at: Date.now() });
         return { success: true };
         
     } catch (error) {
@@ -414,7 +494,7 @@ const getUserOpHash = async (userOp) => {
             throw new Error('ENTRYPOINT_ABI not initialized');
         }
         
-        const entryPoint = new ethers.Contract(ENTRYPOINT_ADDRESS, global.ENTRYPOINT_ABI, serverWallet);
+    const entryPoint = new ethers.Contract(ENTRYPOINT_ADDRESS, global.ENTRYPOINT_ABI, serverWallet);
         console.log('entryPoint 컨트랙트 생성됨');
         
         const userOpHash = await entryPoint.getUserOpHash(userOp);
@@ -423,6 +503,91 @@ const getUserOpHash = async (userOp) => {
     } catch (error) {
         console.error('getUserOpHash 오류:', error);
         throw error;
+    }
+};
+
+// 지연 유틸
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// 일시적 RPC 오류 판별
+const isTransientRpcError = (error) => {
+    try {
+        const msg = String(error && (error.shortMessage || error.message || error.code || ''));
+        const body = String(error && error.info && error.info.responseBody || '');
+        return (
+            msg.includes('Too Many Requests') ||
+            msg.includes('rate limit') ||
+            msg.includes('missing response') ||
+            msg.includes('SERVER_ERROR') ||
+            msg.includes('failed to detect network') ||
+            body.includes('rate limit') ||
+            body.includes('Too Many Requests')
+        );
+    } catch (_) {
+        return false;
+    }
+};
+
+// 일반 RPC 호출 재시도 래퍼
+const rpcCallWithRetry = async (fn, options = {}) => {
+    const { maxRetries = 3, baseDelayMs = 300, label = 'rpc' } = options;
+    let lastErr;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        const tag = `${label} ${attempt + 1}/${maxRetries + 1}`;
+        try {
+            const r = await fn();
+            return r;
+        } catch (err) {
+            lastErr = err;
+            const transient = isTransientRpcError(err) || String(err && err.code).includes('BAD_DATA');
+            console.log(`[RPC] 실패 ${tag} transient=${transient} msg=${err && (err.shortMessage || err.message)}`);
+            if (attempt < maxRetries && transient) {
+                const delay = baseDelayMs * Math.pow(2, attempt);
+                console.log(`[RPC] 재시도 대기 ${delay}ms`);
+                await sleep(delay);
+                continue;
+            }
+            throw err;
+        }
+    }
+    throw lastErr;
+};
+
+// EntryPoint.handleOps 전송 + 대기 with 재시도/타임아웃
+const sendHandleOpsWithRetry = async (userOp, options = {}) => {
+    const {
+        maxRetries = 3,
+        baseDelayMs = 600,
+        waitTimeoutMs = 45000
+    } = options;
+
+    const entryPoint = new ethers.Contract(ENTRYPOINT_ADDRESS, global.ENTRYPOINT_ABI, serverWallet);
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        const attemptLabel = `${attempt + 1}/${maxRetries + 1}`;
+        try {
+            console.log(`[handleOps] 전송 시도 ${attemptLabel}`);
+            const tx = await entryPoint.handleOps([userOp]);
+            console.log(`[handleOps] 전송됨 tx=`, tx.hash);
+
+            const receipt = await Promise.race([
+                tx.wait(),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('TX_WAIT_TIMEOUT')), waitTimeoutMs))
+            ]);
+
+            console.log(`[handleOps] 완료 tx=`, receipt.hash);
+            return { receipt, txHash: receipt.hash };
+        } catch (err) {
+            const transient = isTransientRpcError(err);
+            console.log(`[handleOps] 실패(${attemptLabel}) transient=${transient} msg=${err && (err.shortMessage || err.message)}`);
+            if (attempt < maxRetries && transient) {
+                const delay = baseDelayMs * Math.pow(2, attempt);
+                console.log(`[handleOps] 재시도 대기 ${delay}ms`);
+                await sleep(delay);
+                continue;
+            }
+            throw err;
+        }
     }
 };
 
@@ -527,10 +692,10 @@ const createUserOperationForMetaMask = async (artistAddress, proposalId, tokenUR
     }
 };
 
-const directMintArtwork = async (artistAddress, proposalId, tokenURI, voteCount) => {
+const directMintArtwork = async (recipientAddress, proposalId, tokenURI, voteCount) => {
     try {
         console.log('=== 직접 민팅 시작 ===');
-        console.log('artistAddress:', artistAddress);
+        console.log('recipientAddress (to receive NFT):', recipientAddress);
         console.log('proposalId:', proposalId);
         console.log('tokenURI:', tokenURI);
         console.log('voteCount:', voteCount);
@@ -545,7 +710,7 @@ const directMintArtwork = async (artistAddress, proposalId, tokenURI, voteCount)
         
         console.log('민팅 트랜잭션 전송 중...');
         const tx = await contractWithSigner.mintApprovedArtwork(
-            artistAddress,
+            recipientAddress,
             proposalId,
             tokenURI,
             voteCount
@@ -720,81 +885,119 @@ const mintApprovedArtwork = async (artistAddress, proposalId, tokenURI, voteCoun
         
         userOp.signature = signature;
         
-        // 8. EntryPoint로 전송
+        // 8. EntryPoint로 전송 (재시도/타임아웃 적용)
         console.log('8. EntryPoint로 전송 중...');
         try {
-            const entryPoint = new ethers.Contract(ENTRYPOINT_ADDRESS, global.ENTRYPOINT_ABI, serverWallet);
-            const tx = await entryPoint.handleOps([userOp]);
-            console.log('트랜잭션 전송됨:', tx.hash);
+            const { receipt, txHash } = await sendHandleOpsWithRetry(userOp, { maxRetries: 3, baseDelayMs: 600, waitTimeoutMs: 45000 });
+            console.log('트랜잭션 완료:', txHash);
             
-            const receipt = await tx.wait();
-            console.log('트랜잭션 완료:', receipt.hash);
-            
-            // ArtworkMinted 이벤트 파싱
+            // ArtworkMinted 이벤트 파싱 (동일 블록에서 확정)
             let tokenId = null;
             console.log('트랜잭션 로그 개수:', receipt.logs.length);
             
             try {
-                // 모든 로그를 확인
+                const expectedSignature = ethers.id('ArtworkMinted(uint256,address,uint256,string,uint256)');
+                // 1) 우선 receipt.logs에서 스캔
                 for (let i = 0; i < receipt.logs.length; i++) {
                     const log = receipt.logs[i];
-                    console.log(`로그 ${i}:`, log);
-                    
-                    // ArtworkNFT 컨트랙트 주소와 비교
-                    if (log.address.toLowerCase() === ARTWORK_NFT_ADDRESS.toLowerCase()) {
-                        console.log(`ArtworkNFT 컨트랙트 로그 발견:`, log);
-                        
+                    if (log.address.toLowerCase() !== ARTWORK_NFT_ADDRESS.toLowerCase()) continue;
+                    if (log.topics && log.topics[0] === expectedSignature) {
                         try {
-                            // 이벤트 시그니처 확인
-                            const eventSignature = log.topics[0];
-                            console.log('이벤트 시그니처:', eventSignature);
-                            
-                            // ArtworkMinted 이벤트 시그니처: keccak256("ArtworkMinted(uint256,address,uint256,string,uint256)")
-                            const expectedSignature = ethers.keccak256(ethers.toUtf8Bytes("ArtworkMinted(uint256,address,uint256,string,uint256)"));
-                            console.log('예상 시그니처:', expectedSignature);
-                            
-                            if (eventSignature === expectedSignature) {
-                                console.log('ArtworkMinted 이벤트 발견!');
-                                
-                                // 토픽에서 tokenId 추출 (첫 번째 indexed 파라미터)
-                                const tokenIdHex = log.topics[1];
-                                tokenId = Number(tokenIdHex);
-                                console.log('민팅된 Token ID:', tokenId);
+                            const parsed = artworkNFT.interface.parseLog({ topics: log.topics, data: log.data });
+                            const args = parsed.args;
+                            // proposalId, artist 매칭으로 내 이벤트 확정
+                            if (Number(args[2]) === Number(proposalId) && String(args[1]).toLowerCase() === String(smartAccountAddress).toLowerCase()) {
+                                tokenId = Number(args[0]);
+                                console.log('민팅된 Token ID (receipt logs):', tokenId);
                                 break;
                             }
-                        } catch (parseError) {
-                            console.log(`로그 ${i} 파싱 실패:`, parseError.message);
-                        }
+                        } catch {}
                     }
                 }
-                
+
+                // 2) receipt에서 못 찾으면 해당 블록만 getLogs로 재확인
                 if (tokenId === null) {
-                    console.log('ArtworkMinted 이벤트를 찾을 수 없음');
-                    // 대안: 직접 컨트랙트에서 최신 tokenId 확인
+                    console.log('receipt에서 이벤트 미발견 → 블록 재조회');
+                    const eventTopic = expectedSignature;
+                    const artistTopic = ethers.zeroPadValue(ethers.getAddress(smartAccountAddress), 32);
+                    const proposalTopic = ethers.zeroPadValue(ethers.toBeHex(proposalId), 32);
+                    let logs = [];
                     try {
-                        const totalSupply = await artworkNFT.getTotalSupply();
-                        tokenId = Number(totalSupply) - 1; // 0-based index
-                        console.log('getTotalSupply로 계산된 Token ID:', tokenId);
-                        
-                        // NFT 소유권 확인
-                        if (tokenId !== null) {
-                            try {
-                                const owner = await artworkNFT.ownerOf(tokenId);
-                                console.log(`Token ${tokenId} 소유자:`, owner);
-                                console.log('Smart Account 주소:', smartAccountAddress);
-                                console.log('소유자 일치:', owner.toLowerCase() === smartAccountAddress.toLowerCase());
-                            } catch (ownerError) {
-                                console.log('소유권 확인 실패:', ownerError.message);
-                            }
+                        logs = await rpcCallWithRetry(() => provider.getLogs({
+                            address: ARTWORK_NFT_ADDRESS,
+                            fromBlock: receipt.blockNumber,
+                            toBlock: receipt.blockNumber,
+                            topics: [eventTopic, null, artistTopic, proposalTopic]
+                        }), { label: 'mintBlockLogs(filtered)', baseDelayMs: 300 });
+                    } catch (e) {
+                        console.log('mintBlockLogs(filtered) 실패:', e && e.message);
+                    }
+
+                    // 필터링으로도 없으면 topic0만으로 받아서 파싱
+                    if (!logs || logs.length === 0) {
+                        try {
+                            logs = await rpcCallWithRetry(() => provider.getLogs({
+                                address: ARTWORK_NFT_ADDRESS,
+                                fromBlock: receipt.blockNumber,
+                                toBlock: receipt.blockNumber,
+                                topics: [eventTopic]
+                            }), { label: 'mintBlockLogs(allTopic0)', baseDelayMs: 300 });
+                        } catch (e) {
+                            console.log('mintBlockLogs(allTopic0) 실패:', e && e.message);
                         }
-                    } catch (supplyError) {
-                        console.log('getTotalSupply 확인 실패:', supplyError.message);
+                    }
+
+                    const iface = artworkNFT.interface;
+                    for (const log of logs || []) {
+                        try {
+                            const parsed = iface.parseLog({ topics: log.topics, data: log.data });
+                            const args = parsed.args;
+                            if (Number(args[2]) === Number(proposalId) && String(args[1]).toLowerCase() === String(smartAccountAddress).toLowerCase()) {
+                                tokenId = Number(args[0]);
+                                console.log('민팅된 Token ID (block logs):', tokenId);
+                                break;
+                            }
+                        } catch {}
                     }
                 }
             } catch (error) {
-                console.log('이벤트 파싱 실패:', error.message);
+                console.log('이벤트 파싱 실패:', error && error.message);
             }
             
+            if (tokenId === null || tokenId === undefined || !Number.isFinite(Number(tokenId))) {
+                console.log('민팅 토큰ID 확정 실패 → 온체인 상태로 보강 확인 시작');
+                try {
+                    // 1) 제안 민팅 여부 확인
+                    const minted = await artworkNFT.proposalMinted(proposalId);
+                    console.log('proposalMinted(', proposalId, ')=', minted);
+                    if (!minted) {
+                        return { success: false, error: 'Mint not reflected on-chain' };
+                    }
+                    // 2) 총 발행량 확인 후 최근 범위에서 해당 proposalId/artist 매칭 탐색
+                    const total = Number(await artworkNFT.getTotalSupply());
+                    console.log('getTotalSupply:', total);
+                    const maxScan = Math.min(total, 200); // 최근 최대 200개 범위 스캔
+                    const start = Math.max(total - maxScan, 0);
+                    for (let i = total - 1; i >= start; i--) {
+                        try {
+                            const info = await artworkNFT.getArtworkInfo(i);
+                            const propOk = Number(info.proposalId) === Number(proposalId);
+                            const artistOk = String(info.artist).toLowerCase() === String(smartAccountAddress).toLowerCase();
+                            if (propOk && artistOk) {
+                                tokenId = i;
+                                console.log('민팅된 Token ID (state scan):', tokenId);
+                                break;
+                            }
+                        } catch (e) {}
+                    }
+                    if (tokenId === null || tokenId === undefined) {
+                        return { success: false, error: 'Mint found but tokenId unresolved' };
+                    }
+                } catch (e) {
+                    console.log('온체인 보강 확인 실패:', e && e.message);
+                    return { success: false, error: 'Mint confirmation failed' };
+                }
+            }
             return {
                 success: true,
                 tokenId: tokenId,
@@ -809,9 +1012,9 @@ const mintApprovedArtwork = async (artistAddress, proposalId, tokenURI, voteCoun
     } catch (error) {
         console.error('AA Minting Error:', error);
         
-        // Fallback to direct minting
-        console.log('AA failed, trying direct minting...');
-        return await directMintArtwork(artistAddress, proposalId, tokenURI, voteCount);
+        // Fallback to direct minting: always mint to Smart Account
+        console.log('AA failed, trying direct minting to Smart Account...');
+        return await directMintArtwork(smartAccountAddress, proposalId, tokenURI, voteCount);
     }
 };
 
@@ -878,11 +1081,8 @@ const sendUserOpFromSmartAccount = async (smartAccountAddress, callData, transac
     }
     
     try {
-        const tx = await entryPoint.handleOps([userOp]);
-        console.log('UserOp 전송 성공, 트랜잭션 해시:', tx.hash);
-        console.log('트랜잭션 완료 대기 중...');
-        
-        const receipt = await tx.wait();
+        const { receipt, txHash } = await sendHandleOpsWithRetry(userOp, { maxRetries: 3, baseDelayMs: 600, waitTimeoutMs: 45000 });
+        console.log('UserOp 전송 성공, 트랜잭션 해시:', txHash);
         console.log('=== 트랜잭션 완료 ===');
         console.log('트랜잭션 해시:', receipt.hash);
         console.log('Gas 사용량:', receipt.gasUsed.toString());
@@ -933,7 +1133,7 @@ const sendUserOpFromSmartAccount = async (smartAccountAddress, callData, transac
         console.log('=== Listing 트랜잭션 결과 확인 ===');
         console.log('트랜잭션 성공, listing 결과는 별도 API에서 확인 필요');
         
-        return { success: true, transactionHash: receipt.hash };
+    return { success: true, transactionHash: receipt.hash };
     } catch (error) {
         console.error('UserOp 전송 실패:', error);
         return { success: false, error: error.message };
@@ -1107,7 +1307,20 @@ const getPredictedSmartAccount = async (eoaAddress) => {
             ["0xff", SMART_ACCOUNT_FACTORY_ADDRESS, userSalt, initCodeHash]
         );
         const predictedAddress = ethers.getAddress("0x" + ethers.keccak256(create2Input).slice(-40));
-        const code = await provider.getCode(predictedAddress);
+        const lower = predictedAddress.toLowerCase();
+        const now = Date.now();
+        let code;
+        const cached = readCache.code.get(lower);
+        if (cached && now - cached.at < TTL.code) {
+            code = cached.data;
+        } else {
+            if (!inflight.code.has(lower)) {
+                inflight.code.set(lower, rpcCallWithRetry(() => provider.getCode(predictedAddress), { label: 'getCode(predicted)' }));
+            }
+            code = await inflight.code.get(lower);
+            inflight.code.delete(lower);
+            readCache.code.set(lower, { at: now, data: code });
+        }
         return { success: true, smartAccount: predictedAddress, deployed: code !== '0x' };
     } catch (e) {
         console.error('getPredictedSmartAccount error:', e);
@@ -1117,15 +1330,56 @@ const getPredictedSmartAccount = async (eoaAddress) => {
 
 const getAxcBalance = async (address) => {
     if (!axcToken) return { success: false, error: 'AXC not initialized' };
+    const now = Date.now();
+    const lower = String(address || '').toLowerCase();
+    const cached = readCache.axc.get(lower);
+    if (cached && now - cached.at < TTL.axc) {
+        const bal = cached.data;
+        return { success: true, balanceUnits: bal.toString(), balance: Number(ethers.formatUnits(bal, 6)) };
+    }
     const bal = await axcToken.balanceOf(address);
+    readCache.axc.set(lower, { at: now, data: bal });
     return { success: true, balanceUnits: bal.toString(), balance: Number(ethers.formatUnits(bal, 6)) };
+};
+
+// ProposalId -> tokenId(및 artist) 역인덱스 맵 생성 (최근 scanLimit개)
+const buildProposalToTokenMap = async (scanLimit = 500) => {
+    try {
+        if (!artworkNFT) return { success: false, error: 'ArtworkNFT not initialized' };
+        const total = Number(await artworkNFT.getTotalSupply());
+        const maxScan = Math.min(Math.max(scanLimit, 1), 2000);
+        const start = Math.max(total - maxScan, 0);
+        const proposalToToken = new Map();
+        const tokenToArtist = new Map();
+        for (let i = total - 1; i >= start; i--) {
+            try {
+                const info = await artworkNFT.getArtworkInfo(i);
+                const pid = Number(info.proposalId);
+                if (!proposalToToken.has(pid)) {
+                    proposalToToken.set(pid, i);
+                    tokenToArtist.set(i, String(info.artist));
+                }
+            } catch (e) {}
+        }
+        return { success: true, total, start, end: total - 1, proposalToToken, tokenToArtist };
+    } catch (e) {
+        console.error('buildProposalToTokenMap error:', e);
+        return { success: false, error: e.message };
+    }
 };
 
 const getListing = async (tokenId) => {
     if (!marketplace) return { success: false, error: 'Marketplace not initialized' };
     try {
-        const l = await marketplace.listings(tokenId);
-        return { success: true, listing: { seller: l.seller, price: l.price.toString(), active: l.active } };
+        const now = Date.now();
+        const cached = readCache.listing.get(tokenId);
+        if (cached && now - cached.at < TTL.listing) {
+            return { success: true, listing: cached.data };
+        }
+    const l = await marketplace.listings(tokenId);
+        const data = { seller: l.seller, price: l.price.toString(), active: l.active };
+        readCache.listing.set(tokenId, { at: now, data });
+        return { success: true, listing: data };
     } catch (e) {
         console.error(`getListing error for token ${tokenId}:`, e);
         return { success: false, error: e.message };
@@ -1135,7 +1389,13 @@ const getListing = async (tokenId) => {
 const getNFTOwner = async (tokenId) => {
     if (!artworkNFT) return { success: false, error: 'ArtworkNFT not initialized' };
     try {
+        const now = Date.now();
+        const cached = readCache.owner.get(tokenId);
+        if (cached && now - cached.at < TTL.owner) {
+            return { success: true, owner: cached.data };
+        }
         const owner = await artworkNFT.ownerOf(tokenId);
+        readCache.owner.set(tokenId, { at: now, data: owner });
         return { success: true, owner };
     } catch (e) {
         console.error(`getNFTOwner error for token ${tokenId}:`, e);
@@ -1423,13 +1683,33 @@ const createUserOperationForMinting = async (proposalId, artistWalletAddress, ti
 
 const getListingHistory = async (tokenId) => {
     if (!marketplace) return { success: false, error: 'Marketplace not initialized' };
+    
+    // TTL 캐시 체크
     try {
-        const latestBlock = await provider.getBlockNumber();
+        const cacheKey = String(tokenId);
+        const now = Date.now();
+        const cached = listingHistoryCache.get(cacheKey);
+        if (cached && (now - cached.at) < LISTING_HISTORY_TTL_MS) {
+            console.log(`[History] cache hit token=${tokenId} size=${cached.data?.length || 0}`);
+            return { success: true, history: cached.data };
+        }
+    } catch {}
+
+    try {
+        const key = String(tokenId);
+        if (inflight.history.has(key)) {
+            console.log(`[History] inflight join token=${tokenId}`);
+            return await inflight.history.get(key);
+        }
+        inflight.history.set(key, (async () => {
+        const latestBlock = await rpcCallWithRetry(() => provider.getBlockNumber(), { label: 'getBlockNumber' });
         const fallbackFrom = Math.max(latestBlock - 200000, 0); // ~200k blocks fallback
         const envBlock = Number(process.env.MARKETPLACE_DEPLOY_BLOCK || 0);
         const fromBlock = Number.isFinite(envBlock) && envBlock > 0 ? envBlock : fallbackFrom;
         const iface = new ethers.Interface(global.MARKETPLACE_ABI);
         const tokenTopic = ethers.zeroPadValue(ethers.toBeHex(tokenId), 32);
+
+        console.log(`[History] token=${tokenId} fromBlock=${fromBlock} latest=${latestBlock}`);
 
         const listedTopic = ethers.id('Listed(uint256,address,uint256)');
         const canceledTopic = ethers.id('Canceled(uint256,address)');
@@ -1444,12 +1724,13 @@ const getListingHistory = async (tokenId) => {
         const allLogs = [];
         for (const f of filters) {
             try {
-                const logs = await provider.getLogs({
+                const logs = await rpcCallWithRetry(() => provider.getLogs({
                     address: MARKETPLACE_ADDRESS,
                     topics: [f.topic0, tokenTopic],
                     fromBlock,
                     toBlock: 'latest'
-                });
+                }), { label: `getLogs(${f.type})`, baseDelayMs: 300 });
+                console.log(`[History] ${f.type} logs:`, logs.length);
                 for (const log of logs) {
                     try {
                         const parsed = iface.parseLog({ topics: log.topics, data: log.data });
@@ -1497,9 +1778,11 @@ const getListingHistory = async (tokenId) => {
         const blockMap = new Map();
         await Promise.all(blockNums.map(async (bn) => {
             try {
-                const b = await provider.getBlock(bn);
+                const b = await rpcCallWithRetry(() => provider.getBlock(bn), { label: `getBlock(${bn})`, baseDelayMs: 300 });
                 blockMap.set(bn, b);
-            } catch {}
+            } catch (e) {
+                console.log('getBlock 재시도 후 실패:', e && e.message);
+            }
         }));
         for (const l of allLogs) {
             const b = blockMap.get(l.blockNumber);
@@ -1507,10 +1790,22 @@ const getListingHistory = async (tokenId) => {
         }
 
         allLogs.sort((a, b) => a.blockNumber - b.blockNumber);
+
+        // 캐시 저장 (성공/부분성공일 때만)
+        try {
+            const cacheKey = String(tokenId);
+            listingHistoryCache.set(cacheKey, { at: Date.now(), data: allLogs });
+            console.log(`[History] cache set token=${tokenId} size=${allLogs.length}`);
+        } catch {}
+
         return { success: true, history: allLogs };
+        })());
+        const res = await inflight.history.get(key);
+        inflight.history.delete(key);
+        return res;
     } catch (e) {
         console.error('getListingHistory error:', e);
-        // Graceful fallback on provider/rate-limit errors
+        // 레이트 리밋 등 실패 시 캐시 저장하지 않고 빈 결과 반환
         return { success: true, history: [] };
     }
 };
@@ -1538,5 +1833,6 @@ module.exports = {
     buyNFT,
     createUserOperationForMinting,
     listOnMarketplaceWithSmartAccount,
-    getListingHistory
+    getListingHistory,
+    buildProposalToTokenMap
 };

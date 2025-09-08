@@ -770,13 +770,17 @@ const NFTDetailPage = ({ isModal }) => {
                             return merged;
                         });
                         try {
-                            const l = await getListing(nftDetail.nft.token_id);
-                            setListingInfo(l.success ? l.listing : null);
+                            const tid = nftDetail.nft?.token_id;
+                            if (tid !== null && tid !== undefined) {
+                                const l = await getListing(tid);
+                                setListingInfo(l.success ? l.listing : null);
+                            }
                         } catch {}
                         try {
-                            if (nftDetail.nft && (nftDetail.nft.token_id !== null && nftDetail.nft.token_id !== undefined)) {
+                            const tid = nftDetail.nft?.token_id;
+                            if (tid !== null && tid !== undefined) {
                                 setHistoryLoading(true);
-                                const h = await getListingHistory(nftDetail.nft.token_id);
+                                const h = await getListingHistory(tid);
                                 if (h.success) setMarketHistory(h.history || []);
                             }
                         } catch {} finally {

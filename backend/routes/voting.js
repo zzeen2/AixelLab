@@ -192,6 +192,11 @@ router.post('/:id/mint', async (req, res) => {
             return res.status(404).json({ error: 'Proposal not found' });
         }
 
+        // 이미 민팅되었는지 사전 가드
+        if (proposal.nft_minted || (proposal.artwork && proposal.artwork.status === 'minted')) {
+            return res.status(409).json({ error: '이미 민팅된 작품입니다.' });
+        }
+
         // 작가 권한 확인
         if (proposal.author.id !== currentUser.userId) {
             return res.status(403).json({ error: "작품 작가만 민팅을 실행할 수 있습니다." });
@@ -246,12 +251,20 @@ router.post('/:id/mint', async (req, res) => {
             return res.status(500).json({ error: `민팅 실패: ${mintResult.error}` });
         }
 
-        // 작품 상태 업데이트
+        // 작품 상태 업데이트 (token_id 중복 가드)
         if (proposal.artwork) {
-            await proposal.artwork.update({
-                status: 'minted',
-                token_id: mintResult.tokenId || null
-            });
+            const tk = mintResult.tokenId;
+            if (tk !== null && tk !== undefined) {
+                const exists = await db.Artwork.findOne({ where: { token_id: tk } });
+                if (exists && exists.id !== proposal.artwork.id) {
+                    console.warn('[mint] token_id 중복 감지 → artwork.token_id 업데이트 보류:', tk);
+                    await proposal.artwork.update({ status: 'minted' });
+                } else {
+                    await proposal.artwork.update({ status: 'minted', token_id: tk });
+                }
+            } else {
+                await proposal.artwork.update({ status: 'minted', token_id: null });
+            }
         }
 
         // 제안서 업데이트
