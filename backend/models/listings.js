@@ -6,7 +6,7 @@ class Listing extends Model {
             id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
             token_id: { type: DataTypes.INTEGER, allowNull: false, unique: true },
             seller: { type: DataTypes.STRING(42), allowNull: false },
-            price_units: { type: DataTypes.BIGINT, allowNull: false }, // AXC 6 decimals
+            price_units: { type: DataTypes.BIGINT, allowNull: false },
             active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
             last_tx_hash: { type: DataTypes.STRING(66), allowNull: true }
         }, {
@@ -23,7 +23,6 @@ class Listing extends Model {
     }
 
     static associate(models) {
-        // No associations for now
     }
 }
 

@@ -5,7 +5,7 @@ import { ethers } from 'ethers';
 import { getArtworkDetail, getNFTDetail } from '../../api/user';
 import { listNFT, getListing, cancelListing, getListingHistory, buyNFT, getSmartAccountPredict } from '../../api/marketplace';
 import { getCurrentUser } from '../../api/auth';
-import { executeMinting, getUserOpHash, createUserOperation } from '../../api/voting';
+import { executeMinting, getUserOpHash, createUserOperation, getVoteThreshold } from '../../api/voting';
 import NFTDetailTemplate from '../templates/NFTDetailTemplate';
 import CreatorInfo from '../molecules/ui/CreatorInfo';
 import DetailItem from '../molecules/ui/DetailItem';
@@ -433,7 +433,7 @@ const PrimaryButton = styled.button`
 // (사용 안 함) MintedTabRow/MintedTab/MintedTabPanel 제거
 
 // ===== 상태별 상세 컴포넌트들 =====
-const MintedArtworkDetail = ({ artwork, listingInfo, marketHistory, historyLoading }) => {
+const MintedArtworkDetail = ({ artwork, listingInfo, marketHistory, historyLoading, voteThreshold }) => {
     const [detailsOpen, setDetailsOpen] = useState(true);
     const [historyOpen, setHistoryOpen] = useState(true);
 
@@ -592,7 +592,7 @@ const MintedArtworkDetail = ({ artwork, listingInfo, marketHistory, historyLoadi
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
                             <span>Threshold:</span>
-                            <span>{artwork.proposal?.threshold || 10}</span>
+                            <span>{artwork.proposal?.threshold || voteThreshold}</span>
                         </div>
                     </div>
                 )}
@@ -601,10 +601,10 @@ const MintedArtworkDetail = ({ artwork, listingInfo, marketHistory, historyLoadi
     );
 };
 
-const VotingArtworkDetail = ({ artwork }) => {
+const VotingArtworkDetail = ({ artwork, voteThreshold }) => {
     const votesFor = artwork.proposal?.votes_for || 0;
     const votesAgainst = artwork.proposal?.votes_against || 0;
-    const threshold = artwork.proposal?.threshold || 10;
+    const threshold = artwork.proposal?.threshold || voteThreshold;
     const percentage = Math.min((votesFor / threshold) * 100, 100);
 
     return (
@@ -734,6 +734,7 @@ const NFTDetailPage = ({ isModal }) => {
     const [marketHistory, setMarketHistory] = useState([]);
     const [historyLoading, setHistoryLoading] = useState(false);
     const [mySmartAccount, setMySmartAccount] = useState(null);
+    const [voteThreshold, setVoteThreshold] = useState(10); // 기본값
 
     useEffect(() => {
         const fetchData = async () => {
@@ -743,6 +744,10 @@ const NFTDetailPage = ({ isModal }) => {
                 // 현재 사용자 정보 가져오기
                 const user = await getCurrentUser();
                 setUserInfo(user);
+                
+                // 투표 임계값 가져오기
+                const threshold = await getVoteThreshold();
+                setVoteThreshold(threshold);
                 
                 const artworkDetail = await getArtworkDetail(id);
                 setArtwork(artworkDetail.artwork);
@@ -904,7 +909,7 @@ const NFTDetailPage = ({ isModal }) => {
            } else {
                 // Google 사용자
                 console.log('Google로 민팅 진행');
-                const password = window.prompt('민팅 비밀번호를 입력하세요:') || '';
+                const password = window.prompt('Please enter your wallet password:') || '';
                 if (!password) {
                     setIsMinting(false);
                     return;
@@ -933,14 +938,20 @@ const NFTDetailPage = ({ isModal }) => {
             return;
         }
         
-        // 가격 입력 받기
-        const price = window.prompt('판매 가격을 AXC로 입력하세요 (예: 10.5)', '10') || '';
-        if (!price) return;
+        // 작품 생성 시 설정한 가격 사용
+        let price = '';
+        if (artwork?.proposal?.initial_price_units) {
+            // initial_price_units는 6자리 소수점 단위이므로 AXC 단위로 변환
+            price = (Number(artwork.proposal.initial_price_units) / 1e6).toString();
+        } else {
+            // 가격이 설정되지 않은 경우 기본값 사용
+            price = '10';
+        }
         
         let password = '';
         try {
             if (currentUser?.login_type === 'google') {
-                password = window.prompt('Google 지갑 비밀번호를 입력하세요 (빈칸이면 취소)') || '';
+                password = window.prompt('Please enter your Google wallet password (leave blank to cancel)') || '';
                 if (!password) return;
             }
             setListing({ busy: true, msg: 'Listing...' });
@@ -951,7 +962,7 @@ const NFTDetailPage = ({ isModal }) => {
                     const l = await getListing(nft.token_id);
                     setListingInfo(l.success ? l.listing : null);
                 } catch {}
-                alert('판매 등록 완료! Profile 페이지의 On Sale 탭에서 확인하세요.');
+                alert('Sale registration completed! Check the On Sale tab in your Profile page.');
                 navigate('/profile?tab=onSale&refresh=true', { replace: true });
             } else {
                 setListing({ busy: false, msg: res.error || 'List failed' });
@@ -972,7 +983,7 @@ const NFTDetailPage = ({ isModal }) => {
         let password = '';
         try {
             if (currentUser?.login_type === 'google') {
-                password = window.prompt('Google 지갑 비밀번호를 입력하세요 (빈칸이면 취소)') || '';
+                password = window.prompt('Please enter your Google wallet password (leave blank to cancel)') || '';
                 if (!password) return;
             }
             setListing({ busy: true, msg: 'Cancelling...' });
@@ -997,19 +1008,30 @@ const NFTDetailPage = ({ isModal }) => {
 
     const handleBuy = async () => {
         if (!nft || nft.token_id === null || nft.token_id === undefined) {
-            alert('NFT 정보를 찾을 수 없습니다.');
+            alert('NFT information not found.');
             return;
         }
+        
+        // 가격 확인
+        if (!listingInfo || !listingInfo.price) {
+            alert('Price information not available.');
+            return;
+        }
+        
+        const price = (Number(listingInfo.price) / 1e6).toFixed(6);
+        const confirmBuy = window.confirm(`Are you sure you want to buy this NFT for ${price} AXC?`);
+        if (!confirmBuy) return;
+        
         let password = '';
         try {
             if (currentUser?.login_type === 'google') {
-                password = window.prompt('Google 지갑 비밀번호를 입력하세요 (빈칸이면 취소)') || '';
+                password = window.prompt('Please enter your Google wallet password (leave blank to cancel)') || '';
                 if (!password) return;
             }
             setListing({ busy: true, msg: 'Buying...' });
             const res = await buyNFT(nft.token_id, password);
             if (res.success) {
-                alert('구매 완료!');
+                alert('Purchase completed!');
                 try {
                     const l = await getListing(nft.token_id);
                     setListingInfo(l.success ? l.listing : null);
@@ -1021,14 +1043,13 @@ const NFTDetailPage = ({ isModal }) => {
                 } catch {} finally {
                     setHistoryLoading(false);
                 }
-                // 프로필 Purchased 탭으로 이동 + refresh 쿼리로 재조회 유도
                 navigate('/profile?tab=mynfts&sub=purchased&refresh=true', { replace: true });
             } else {
-                alert('구매 실패: ' + (res.error || 'Buy failed'));
+                alert('Purchase failed: ' + (res.error || 'Buy failed'));
             }
         } catch (e) {
             console.error(e);
-            alert('구매 실패: ' + (e.message || 'Buy error'));
+            alert('Purchase failed: ' + (e.message || 'Buy error'));
         } finally {
             setListing({ busy: false, msg: '' });
         }
@@ -1038,14 +1059,14 @@ const NFTDetailPage = ({ isModal }) => {
         if (!artwork) return null;
         
         if (artwork.status === 'minted') {
-            return <MintedArtworkDetail artwork={artwork} listingInfo={listingInfo} marketHistory={marketHistory} historyLoading={historyLoading} />;
+            return <MintedArtworkDetail artwork={artwork} listingInfo={listingInfo} marketHistory={marketHistory} historyLoading={historyLoading} voteThreshold={voteThreshold} />;
         } else if (artwork.status === 'approved') {
             // 민팅 전(approved)에는 투표 히스토리 중심 모달을 사용
-            return <VotingArtworkDetail artwork={artwork} />;
+            return <VotingArtworkDetail artwork={artwork} voteThreshold={voteThreshold} />;
         } else if (artwork.status === 'failed') {
             return <FailedArtworkDetail artwork={artwork} />;
         } else {
-            return <VotingArtworkDetail artwork={artwork} />;
+            return <VotingArtworkDetail artwork={artwork} voteThreshold={voteThreshold} />;
         }
     };
 
@@ -1113,12 +1134,55 @@ const NFTDetailPage = ({ isModal }) => {
                                 </Section>
 
                                 <ActionBar>
-                                  {/* token_id가 있고, 현재 활성 리스팅이 없으면 노출 */}
-                                  {(artwork.token_id !== null && artwork.token_id !== undefined) && (!listingInfo || !listingInfo.active) && (
-                                    <PrimaryButton onClick={handleList} disabled={listing.busy}>
-                                      {listing.busy ? 'Listing...' : 'List for sale'}
-                                    </PrimaryButton>
-                                  )}
+                                  {/* token_id가 있고, 현재 활성 리스팅이 없고, 내가 소유자인 경우에만 노출 */}
+                                  {(artwork.token_id !== null && artwork.token_id !== undefined) && (!listingInfo || !listingInfo.active) && (() => {
+                                    // 소유권 확인: artwork의 owner_address와 현재 사용자 비교
+                                    const owner = String(artwork?.owner_address || '').toLowerCase();
+                                    const myCandidates = [
+                                      String(mySmartAccount || '').toLowerCase(),
+                                      String(currentUser?.eoa_address || '').toLowerCase(),
+                                      String(currentUser?.wallet_address || '').toLowerCase()
+                                    ].filter(Boolean);
+                                    const isOwner = !!owner && myCandidates.some(a => a === owner);
+                                    
+                                    // 디버깅 로그 추가
+                                    console.log('=== List for sale 소유권 확인 ===');
+                                    console.log('Artwork owner:', owner);
+                                    console.log('My candidates:', myCandidates);
+                                    console.log('Current user:', currentUser);
+                                    console.log('My smart account:', mySmartAccount);
+                                    console.log('Is owner:', isOwner);
+                                    
+                                    return isOwner ? (
+                                      <PrimaryButton onClick={handleList} disabled={listing.busy}>
+                                        {listing.busy ? 'Listing...' : 'List for sale'}
+                                      </PrimaryButton>
+                                    ) : null;
+                                  })()}
+                                  {/* 리스팅되지 않은 NFT: 내가 소유자가 아니면 Buy 버튼 표시 */}
+                                  {(artwork.token_id !== null && artwork.token_id !== undefined) && (!listingInfo || !listingInfo.active) && (() => {
+                                    // 소유권 확인: artwork의 owner_address와 현재 사용자 비교
+                                    const owner = String(artwork?.owner_address || '').toLowerCase();
+                                    const myCandidates = [
+                                      String(mySmartAccount || '').toLowerCase(),
+                                      String(currentUser?.eoa_address || '').toLowerCase(),
+                                      String(currentUser?.wallet_address || '').toLowerCase()
+                                    ].filter(Boolean);
+                                    const isOwner = !!owner && myCandidates.some(a => a === owner);
+                                    
+                                    // 내가 소유자가 아닌 경우 Buy 버튼 표시
+                                    console.log('=== Buy 버튼 소유권 확인 ===');
+                                    console.log('Artwork owner:', owner);
+                                    console.log('My candidates:', myCandidates);
+                                    console.log('Is owner:', isOwner);
+                                    console.log('Show Buy button:', !isOwner);
+                                    
+                                    return !isOwner ? (
+                                      <PrimaryButton onClick={handleBuy} disabled={listing.busy}>
+                                        {listing.busy ? 'Processing...' : 'Buy'}
+                                      </PrimaryButton>
+                                    ) : null;
+                                  })()}
                                   {/* 이미 리스팅된 경우: 내 리스팅이면 취소 버튼, 아니면 Buy 버튼 */}
                                   {(artwork.token_id !== null && artwork.token_id !== undefined) && listingInfo && listingInfo.active && (() => {
                                     const seller = String(listingInfo?.seller || '').toLowerCase();
@@ -1133,7 +1197,7 @@ const NFTDetailPage = ({ isModal }) => {
                                         {listing.busy ? 'Cancelling...' : 'Cancel listing'}
                                       </PrimaryButton>
                                     ) : (
-                                      <PrimaryButton onClick={handleBuy} disabled={listing.busy} style={{ background: '#22c55e' }}>
+                                      <PrimaryButton onClick={handleBuy} disabled={listing.busy}>
                                         {listing.busy ? 'Processing...' : 'Buy'}
                                       </PrimaryButton>
                                     );
@@ -1145,7 +1209,7 @@ const NFTDetailPage = ({ isModal }) => {
                                       disabled={isMinting}
                                       style={{ background: '#8b5cf6' }}
                                     >
-                                      {isMinting ? '민팅 중...' : 'Mint NFT'}
+                                      {isMinting ? 'Minting...' : 'Mint NFT'}
                                     </PrimaryButton>
                                   )}
                                 </ActionBar>

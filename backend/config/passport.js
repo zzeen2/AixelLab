@@ -26,15 +26,14 @@ passport.use(new GoogleStrategy({
     callbackURL: GOOGLE_CALLBACK_URL
 }, async (accessToken, refreshToken, profile, done) => {
     try {
-        // 계정 추상화 지갑 주소
-        const walletAddress = `0x${profile.id.slice(0, 40)}`;
-        
+        // Google 사용자는 walletAddress를 임시로 설정
+        // 실제 EOA는 지갑 생성 시 설정됨        
         const user = {
             id: profile.id,
             email: profile.emails[0].value,
             name: profile.displayName,
             picture: profile.photos[0].value,
-            walletAddress: walletAddress,
+            walletAddress: null,
             provider: 'google'
         };
         

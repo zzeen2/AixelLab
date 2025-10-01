@@ -36,8 +36,5 @@ users.associate(db);
 artworks.associate(db);
 proposals.associate(db);
 votes.associate(db);
-// Listing has no associations
-
-module.exports = db;
 
 module.exports = db;

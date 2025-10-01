@@ -87,7 +87,7 @@ router.post('/list', async (req, res) => {
     try {
       await db.Listing.upsert({
         token_id: Number(tokenId),
-        seller: mintingSmartAccountAddress,
+        seller: artistAddress,  // EOA 주소로 저장 (정산용)
         price_units: BigInt(Math.round(priceNum * 1e6)),
         active: true,
         last_tx_hash: result.transactionHash || null
@@ -340,7 +340,7 @@ router.post('/buy', async (req, res) => {
         const existing = await db.Artwork.findOne({ where: { token_id: tokenNum } });
         if (existing) {
           await existing.update({
-            owner_address: buyerSmartAccount.smartAccount,
+            owner_address: buyerAddress, // 구매자의 실제 EOA 주소 사용
             is_purchased: true,
             purchase_date: new Date(),
             purchase_transaction_hash: result.transactionHash,
@@ -355,8 +355,8 @@ router.post('/buy', async (req, res) => {
             status: 'minted',
             token_id: tokenNum,
             contract_address: process.env.ARTWORK_NFT_ADDRESS,
-            creator: buyerSmartAccount.smartAccount,
-            owner_address: buyerSmartAccount.smartAccount,
+            creator: buyerAddress, // 구매자의 실제 EOA 주소 사용
+            owner_address: buyerAddress, // 구매자의 실제 EOA 주소 사용
             is_purchased: true,
             purchase_date: new Date(),
             purchase_transaction_hash: result.transactionHash
@@ -371,6 +371,21 @@ router.post('/buy', async (req, res) => {
           });
           console.log('구매자 Smart Account 주소 업데이트 완료');
         }
+      }
+      // DB 리스팅 비활성화 처리 + 캐시 무효화
+      try {
+        const l = await db.Listing.findOne({ where: { token_id: Number(tokenId) } });
+        if (l) {
+          await l.update({ active: false, last_tx_hash: result.transactionHash || l.last_tx_hash });
+          console.log('구매 후 Listing 비활성화 완료 (token_id):', Number(tokenId));
+          try {
+            const cm = require('../utils/contractManager');
+            cm.invalidateListingHistory(Number(tokenId));
+            cm.invalidateAllListingsCache();
+          } catch {}
+        }
+      } catch (e) {
+        console.error('구매 후 Listing 비활성화 실패:', e);
       }
     } catch (e) {
       console.error('구매 후 DB 반영 오류:', e);
@@ -413,6 +428,20 @@ router.post('/sync-purchase/:tokenId', async (req, res) => {
   } catch (e) {
     console.error('sync-purchase error:', e);
     res.status(500).json({ success: false, message: 'Internal server error' });
+  }
+});
+
+router.post('/listing/:tokenId/deactivate', async (req, res) => {
+  try {
+    const tokenId = Number(req.params.tokenId);
+    if (!Number.isFinite(tokenId)) return res.status(400).json({ success: false, message: 'invalid tokenId' });
+    const l = await db.Listing.findOne({ where: { token_id: tokenId } });
+    if (!l) return res.status(404).json({ success: false, message: 'listing not found' });
+    const updated = await l.update({ active: false });
+    return res.json({ success: true, tokenId, active: updated.active });
+  } catch (e) {
+    console.error('listing deactivate error:', e);
+    return res.status(500).json({ success: false, message: 'Internal server error' });
   }
 });
 

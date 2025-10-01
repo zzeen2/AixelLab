@@ -31,8 +31,8 @@ contract SmartAccountFactory {
             return accounts[userEOA][salt];
         }
         
-        // CREATE2로 스마트 계정 생성
-        SmartAccount account = new SmartAccount{salt: salt}(userEOA, entryPoint);
+        // CREATE2로 스마트 계정 생성 (EIP-4337 확장 버전)
+        SmartAccount4337Ext account = new SmartAccount4337Ext{salt: salt}(userEOA, entryPoint);
         smartAccount = address(account);
         
         // 매핑에 저장
@@ -55,9 +55,9 @@ contract SmartAccountFactory {
         }
         
         // JavaScript에서 성공한 방식 그대로 구현
-        // initCode = SmartAccount.bytecode + abi.encode(userEOA, entryPoint)
+        // initCode = SmartAccount4337Ext.bytecode + abi.encode(userEOA, entryPoint)
         bytes memory initCode = abi.encodePacked(
-            type(SmartAccount).creationCode,
+            type(SmartAccount4337Ext).creationCode,
             abi.encode(userEOA, entryPoint)
         );
         

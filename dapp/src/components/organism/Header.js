@@ -634,7 +634,7 @@ const Header = () => {
                     
                     {/* 로그인 안된 상태 모달 */}
                     <LoginModal show={showLoginModal}>
-                        <ModalTitle>🔐 Connect Wallet</ModalTitle>
+                        <ModalTitle>Connect Wallet</ModalTitle>
                         
                         <LoginOption onClick={handleGoogleLogin}>
                             <OptionIcon style={{ background: '#4285F4', color: 'white' }}>

@@ -165,6 +165,9 @@ router.get('/:id', async (req, res) => {
                 image_url: artwork.image_ipfs_uri,
                 metadata_uri: artwork.metadata_ipfs_uri,
                 status: artwork.status,
+                token_id: artwork.token_id,
+                owner_address: artwork.owner_address,
+                is_purchased: artwork.is_purchased,
                 created_at: artwork.createdAt,
                 user: artwork.User,
                 proposal: proposal ? {
@@ -456,7 +459,9 @@ router.post('/:id/mint', isAuthenticated, async (req, res) => {
         // 작품 상태 업데이트
         await artwork.update({
             status: 'minted',
-            token_id: mintResult.tokenId || null
+            token_id: mintResult.tokenId || null,
+            owner_address: artistAddress,
+            is_purchased: false
         });
 
         // 제안서 업데이트
@@ -573,8 +578,24 @@ router.get('/user/artworks', isAuthenticated, async (req, res) => {
         
         if (error) return res.status(401).json({ success: false, message: "사용자 정보를 찾을 수 없습니다" });
         
+        // 사용자의 지갑 주소 가져오기
+        const userWalletAddress = (currentUser.eoa_address || currentUser.wallet_address || '').toLowerCase();
+        
+        const { Op } = require('sequelize');
+        
         const artworks = await db.Artwork.findAll({
-            where: { user_id_fk: userId },
+            where: {
+                [Op.or]: [
+                    { 
+                        user_id_fk: userId,
+                        is_purchased: false  // 내가 만든 작품 중 팔리지 않은 것만
+                    },
+                    { 
+                        owner_address: userWalletAddress,
+                        is_purchased: true  // 구매한 NFT만 (판매한 NFT 제외)
+                    }
+                ]
+            },
             include: [
                 {
                     model: db.Proposal,
@@ -603,6 +624,9 @@ router.get('/user/artworks', isAuthenticated, async (req, res) => {
                 metadata_ipfs_uri: artwork.metadata_ipfs_uri,
                 status: artwork.status,
                 token_id: artwork.token_id,
+                user_id_fk: artwork.user_id_fk,
+                owner_address: artwork.owner_address,
+                is_purchased: artwork.is_purchased,
                 created_at: artwork.createdAt,
                 proposal: proposal ? {
                     id: proposal.id,
@@ -678,11 +702,21 @@ router.get('/user/nfts', isAuthenticated, async (req, res) => {
             } catch {}
         }
 
-        // 내가 만든 민팅(즉시)
-        const createdMinted = await db.Artwork.findAll({
-            where: { user_id_fk: userId, status: 'minted' },
-            order: [['updatedAt', 'DESC']]
-        });
+        // 내가 소유 중인 민팅(작성자=나 + 현재 소유자=내 SA)
+        const createdMinted = await (async () => {
+            if (!smartAccountLower) {
+                return await db.Artwork.findAll({ where: { user_id_fk: userId, status: 'minted' }, order: [['updatedAt', 'DESC']] });
+            }
+            const { fn, col, where, Op } = require('sequelize');
+            return await db.Artwork.findAll({
+                where: {
+                    user_id_fk: userId,
+                    status: 'minted',
+                    [Op.and]: [ where(fn('LOWER', col('owner_address')), smartAccountLower) ]
+                },
+                order: [['updatedAt', 'DESC']]
+            });
+        })();
 
         // 내가 소유한 구매 NFT(예측 주소 기반)
         let purchasedMinted = [];

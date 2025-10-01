@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import styled from 'styled-components';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { MainTemplate } from '../templates';
 import { getAllListings, buyNFT } from '../../api/marketplace';
 import { getMintedNFTs } from '../../api/user';
@@ -327,6 +327,9 @@ const EmptyText = styled.p`
 `;
 
 const NFTsPage = () => {
+  const location = useLocation();
+  const navigate = useNavigate();
+  
   // 실제 데이터 (빈 배열로 시작)
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -337,7 +340,6 @@ const NFTsPage = () => {
   const [selectedCategories, setSelectedCategories] = useState([]);
   const [priceRange, setPriceRange] = useState({ min: '', max: '' });
   const [currentUser, setCurrentUser] = useState(null);
-  const navigate = useNavigate();
 
   const categories = [
     'Art', 'Gaming', 'Music', 'Photography', 'Sports', 'Trading Cards'
@@ -359,7 +361,10 @@ const NFTsPage = () => {
   };
 
   const handleNFTClick = (nftId) => {
-    navigate(`/artwork/${nftId}`);
+    console.log('NFT clicked, navigating to:', `/artwork/${nftId}`);
+    navigate(`/artwork/${nftId}`, { 
+      state: { backgroundLocation: location } 
+    });
   };
 
   // NFT 구매 처리
@@ -377,9 +382,9 @@ const NFTsPage = () => {
 
       let password = '';
       if (loginType === 'google') {
-        password = prompt('NFT를 구매하려면 비밀번호를 입력하세요:') || '';
+        password = prompt('Please enter your password to purchase NFT:') || '';
         if (!password) {
-          alert('비밀번호를 입력해주세요.');
+          alert('Please enter your password.');
           return;
         }
       }
@@ -564,7 +569,6 @@ const NFTsPage = () => {
               onChange={(e) => setSearchTerm(e.target.value)}
             />
             <FilterButton>
-              <span>🎨</span>
               Filters
             </FilterButton>
           </SearchContainer>
@@ -643,7 +647,7 @@ const NFTsPage = () => {
             ) : (
               <GridContainer>
                 {filteredNFTs.map(nft => (
-                  <NFTCard key={nft.id}>
+                  <NFTCard key={nft.id} onClick={() => handleNFTClick(nft.id)}>
                     <NFTImage imageUrl={nft.image.startsWith('http') ? nft.image : null}>
                       {!nft.image.startsWith('http') && nft.image}
                     </NFTImage>
@@ -653,12 +657,6 @@ const NFTsPage = () => {
                       <NFTToken>#{nft.tokenId !== null && nft.tokenId !== undefined ? nft.tokenId : 'N/A'}</NFTToken>
                         <NFTPrice>{nft.price}</NFTPrice>
                       </NFTMetaRow>
-                      <BuyButton onClick={(e) => {
-                        e.stopPropagation();
-                        handleBuyNFT(nft);
-                      }}>
-                        Buy Now
-                      </BuyButton>
                     </NFTInfo>
                   </NFTCard>
                 ))}

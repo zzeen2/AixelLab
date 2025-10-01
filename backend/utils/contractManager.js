@@ -85,15 +85,16 @@ const initialize = async () => {
             
             artworkNFT = new ethers.Contract(ARTWORK_NFT_ADDRESS, artworkNFTAbi, serverWallet);
             smartAccountFactory = new ethers.Contract(SMART_ACCOUNT_FACTORY_ADDRESS, smartAccountFactoryAbi, serverWallet);
-            if (AXC_ADDRESS) axcToken = new ethers.Contract(AXC_ADDRESS, axcAbi, serverWallet);
-            if (MARKETPLACE_ADDRESS) marketplace = new ethers.Contract(MARKETPLACE_ADDRESS, marketAbi, serverWallet);
+            axcToken = new ethers.Contract(AXC_ADDRESS, axcAbi, serverWallet);
+            marketplace = new ethers.Contract(MARKETPLACE_ADDRESS, marketAbi, serverWallet);
             
             global = { 
                 ENTRYPOINT_ABI: entryPointAbi,
                 PAYMASTER_ABI: paymasterAbi,
                 SMART_ACCOUNT_ABI: smartAccountAbi,
                 MARKETPLACE_ABI: marketAbi,
-                AXC_ABI: axcAbi
+                AXC_ABI: axcAbi,
+                SMART_ACCOUNT_FACTORY_ABI: smartAccountFactoryAbi
             };
             
             console.log('Contract Manager initialized successfully');
@@ -130,27 +131,33 @@ const createGoogleUserAccount = async (eoaAddress) => {
         console.log('사용할 Salt:', userSalt);
         
         try {
-            const artifactsPath = path.join(__dirname, '../../contracts/artifacts/contracts');
-            const smartAccountArtifact = JSON.parse(fs.readFileSync(path.join(artifactsPath, 'SmartAccount.sol/SmartAccount.json')));
-            const creationCode = smartAccountArtifact.bytecode;
-            const constructorArgs = ethers.AbiCoder.defaultAbiCoder().encode(
-                ["address", "address"], 
-                [eoaAddress, ENTRYPOINT_ADDRESS]
-            );
-            const initCode = creationCode + constructorArgs.slice(2);
-            const initCodeHash = ethers.keccak256(initCode);
-            const create2Input = ethers.solidityPacked(
-                ["bytes1", "address", "bytes32", "bytes32"],
-                ["0xff", SMART_ACCOUNT_FACTORY_ADDRESS, userSalt, initCodeHash]
-            );
-            const predictedAddress = ethers.getAddress("0x" + ethers.keccak256(create2Input).slice(-40));
-            console.log('JavaScript로 예측된 Smart Account 주소:', predictedAddress);
-            
-            if (predictedAddress.toLowerCase() === SMART_ACCOUNT_FACTORY_ADDRESS.toLowerCase()) {
-                throw new Error('예측된 주소가 Factory 주소와 같음 - CREATE2 계산 오류');
+            let predictedAddress;
+            try {
+                predictedAddress = await smartAccountFactory.getAccountBySalt(eoaAddress, userSalt);
+                console.log('Factory 기반 예측 Smart Account 주소(getAccountBySalt):', predictedAddress);
+                if (!predictedAddress || predictedAddress === ethers.ZeroAddress) {
+                    throw new Error('Account not deployed yet');
+                }
+            } catch (e) {
+                console.log('getAccountBySalt로 조회 실패/미배포 → CREATE2 수동 계산으로 폴백');
+                const artifactsPath = path.join(__dirname, '../../contracts/artifacts/contracts');
+                const smartAccountArtifact = JSON.parse(fs.readFileSync(path.join(artifactsPath, 'SmartAccount.sol/SmartAccount.json')));
+                const creationCode = smartAccountArtifact.bytecode;
+                const constructorArgs = ethers.AbiCoder.defaultAbiCoder().encode(
+                    ["address", "address"],
+                    [eoaAddress, ENTRYPOINT_ADDRESS]
+                );
+                const initCode = creationCode + constructorArgs.slice(2);
+                const initCodeHash = ethers.keccak256(initCode);
+                const create2Input = ethers.solidityPacked(
+                    ["bytes1", "address", "bytes32", "bytes32"],
+                    ["0xff", SMART_ACCOUNT_FACTORY_ADDRESS, userSalt, initCodeHash]
+                );
+                predictedAddress = ethers.getAddress("0x" + ethers.keccak256(create2Input).slice(-40));
+                console.log('CREATE2 계산 예측 Smart Account 주소:', predictedAddress);
             }
-            
-            // 이미 배포 여부 확인 (429 대비 재시도)
+
+            // 배포 여부 확인 (캐시 + RPC 재시도)
             const lower = predictedAddress.toLowerCase();
             const now = Date.now();
             let code;
@@ -165,16 +172,43 @@ const createGoogleUserAccount = async (eoaAddress) => {
                 inflight.code.delete(lower);
                 readCache.code.set(lower, { at: now, data: code });
             }
-            if (code === '0x') {
+
+            // getAddress가 공장 주소를 반환하는 등 비정상 케이스 방지
+            if (!code || code === '0x' || lower === String(SMART_ACCOUNT_FACTORY_ADDRESS).toLowerCase()) {
                 console.log('Smart Account 미배포 → 배포 진행');
                 const tx = await smartAccountFactory.createAccount(eoaAddress, userSalt);
-                const receipt = await tx.wait();
-                console.log('Smart Account 배포 완료:', receipt.hash);
+                const rc = await tx.wait();
+                console.log('배포 트랜잭션:', rc.hash);
+
+                // 이벤트에서 실제 생성 주소 추출
+                try {
+                    const iface = new ethers.Interface(global.SMART_ACCOUNT_FACTORY_ABI);
+                    for (const log of rc.logs || []) {
+                        try {
+                            const parsed = iface.parseLog({ topics: log.topics, data: log.data });
+                            if (parsed.name === 'AccountCreated' && String(parsed.args[0]).toLowerCase() === String(eoaAddress).toLowerCase()) {
+                                predictedAddress = parsed.args[1];
+                                console.log('이벤트 기반 Smart Account 주소:', predictedAddress);
+                                break;
+                            }
+                        } catch {}
+                    }
+                } catch (e) {
+                    console.log('AccountCreated 이벤트 파싱 실패:', e && e.message);
+                }
+
+                // 배포 완료까지 코드 로드 대기 (RPC 지연 대비)
+                const maxTries = 20;
+                for (let i = 0; i < maxTries; i++) {
+                    const c = await provider.getCode(predictedAddress);
+                    if (c && c !== '0x') { break; }
+                    await new Promise(r => setTimeout(r, 1500));
+                }
             } else {
                 console.log('Smart Account 이미 존재');
             }
-            
-            // 캐시 저장 후 소유자 확인
+
+            // 캐시에 저장하고 소유자 확인
             smartAccountCache.set(key, predictedAddress);
             const smartAccount = new ethers.Contract(predictedAddress, global.SMART_ACCOUNT_ABI, provider);
             const actualOwner = await smartAccount.owner();
@@ -182,15 +216,15 @@ const createGoogleUserAccount = async (eoaAddress) => {
             console.log('Smart Account Owner:', actualOwner);
             console.log('예상 Owner:', eoaAddress);
             console.log('Owner 일치:', actualOwner.toLowerCase() === String(eoaAddress).toLowerCase());
-            
+
             await addUserToPaymaster(predictedAddress);
-            
-            return { 
-                success: true, 
-                accountAddress: predictedAddress, 
-                ownerAddress: eoaAddress 
+
+            return {
+                success: true,
+                accountAddress: predictedAddress,
+                ownerAddress: eoaAddress
             };
-            
+
         } catch (contractError) {
             console.error('컨트랙트 호출 에러:', contractError);
             throw contractError;
@@ -713,7 +747,7 @@ const directMintArtwork = async (recipientAddress, proposalId, tokenURI, voteCou
             recipientAddress,
             proposalId,
             tokenURI,
-            voteCount
+            voteCount || 1
         );
         
         console.log('트랜잭션 해시:', tx.hash);
@@ -1012,9 +1046,19 @@ const mintApprovedArtwork = async (artistAddress, proposalId, tokenURI, voteCoun
     } catch (error) {
         console.error('AA Minting Error:', error);
         
-        // Fallback to direct minting: always mint to Smart Account
+        // Fallback to direct minting: resolve Smart Account address again and mint to it
         console.log('AA failed, trying direct minting to Smart Account...');
-        return await directMintArtwork(smartAccountAddress, proposalId, tokenURI, voteCount);
+        try {
+            const acc = await createGoogleUserAccount(artistAddress);
+            if (!acc.success) {
+                return acc;
+            }
+            const fallbackSa = acc.accountAddress;
+            return await directMintArtwork(fallbackSa, proposalId, tokenURI, voteCount);
+        } catch (e) {
+            console.log('Fallback direct mint failed:', e && e.message);
+            return { success: false, error: e.message || 'Fallback mint failed' };
+        }
     }
 };
 
@@ -1283,6 +1327,25 @@ const grantWelcomeAxc = async (userEOA, amount = '100') => {
     }
 };
 
+// EOA 주소로 직접 환영 토큰 지급 (MetaMask 사용자용)
+const grantWelcomeAxcToEOA = async (userEOA, amount = '100') => {
+    try {
+        if (!axcToken) return { success: false, error: 'AXC not initialized' };
+        const target = ethers.parseUnits(String(amount), 6);
+        const current = await axcToken.balanceOf(userEOA);
+        if (current >= target) {
+            return { success: true, account: userEOA, amount: current.toString(), txHash: null, skipped: true };
+        }
+        const diff = target - current;
+        const tx = await axcToken.connect(serverWallet).mint(userEOA, diff);
+        const rc = await tx.wait();
+        return { success: true, account: userEOA, amount: (current + diff).toString(), txHash: rc.hash };
+    } catch (e) {
+        console.error('grantWelcomeAxcToEOA error:', e);
+        return { success: false, error: e.message };
+    }
+};
+
 const getOrCreateSmartAccount = async (userEOA) => {
     const acc = await createGoogleUserAccount(userEOA);
     if (!acc.success) return acc;
@@ -1504,20 +1567,28 @@ const listOnMarketplaceWithSmartAccount = async (smartAccountAddress, tokenId, p
     } else {
         console.log(`승인 필요 - setApprovalForAll + list 실행`);
         // 승인이 필요하면 setApprovalForAll + list 실행
+        // Smart Account가 execute를 통해 NFT 컨트랙트의 setApprovalForAll을 호출해야 함
+        const smartAccountAbi = global.SMART_ACCOUNT_ABI;
+        const smartAccountContract = new ethers.Contract(smartAccountAddress, smartAccountAbi, serverWallet);
         const approveData = await artworkNFT.setApprovalForAll.populateTransaction(MARKETPLACE_ADDRESS, true);
-        const approveCallData = encodeExecute(ARTWORK_NFT_ADDRESS, 0, approveData.data);
-        console.log(`setApprovalForAll encodeExecute 결과:`, approveCallData);
+        const approveCallData = await smartAccountContract.execute.populateTransaction(ARTWORK_NFT_ADDRESS, 0, approveData.data);
+        console.log(`setApprovalForAll execute 결과:`, approveCallData.data);
         
         const listData = await marketplace.list.populateTransaction(tokenId, priceUnits);
-        const listCallData = encodeExecute(MARKETPLACE_ADDRESS, 0, listData.data);
-        console.log(`list encodeExecute 결과:`, listCallData);
+        const listCallData = await smartAccountContract.execute.populateTransaction(MARKETPLACE_ADDRESS, 0, listData.data);
+        console.log(`list execute 결과:`, listCallData.data);
         
-        // 두 개의 호출을 배치로 실행
-        callData = encodeExecuteBatch(
-            [ARTWORK_NFT_ADDRESS, MARKETPLACE_ADDRESS],
-            [0, 0],
-            [approveData.data, listData.data]
-        );
+        // 두 개의 호출을 순차적으로 실행
+        // 먼저 setApprovalForAll 실행
+        const approveResult = await sendUserOpFromSmartAccount(sa, approveCallData.data, transactionWallet, userType);
+        console.log(`setApprovalForAll 실행 결과:`, approveResult);
+        
+        if (approveResult.success) {
+            // 승인 성공 후 list 실행
+            callData = listCallData.data;
+        } else {
+            throw new Error(`setApprovalForAll 실패: ${approveResult.error}`);
+        }
     }
     
     console.log(`최종 callData: ${callData}`);
@@ -1823,6 +1894,7 @@ module.exports = {
     cancelListing,
     buyOnMarketplace,
     grantWelcomeAxc,
+    grantWelcomeAxcToEOA,
     getOrCreateSmartAccount,
     getPredictedSmartAccount,
     getAxcBalance,
@@ -1834,5 +1906,11 @@ module.exports = {
     createUserOperationForMinting,
     listOnMarketplaceWithSmartAccount,
     getListingHistory,
-    buildProposalToTokenMap
+    buildProposalToTokenMap,
+    axcToken: () => axcToken,
+    marketplace: () => marketplace,
+    artworkNFT: () => artworkNFT,
+    smartAccountFactory: () => smartAccountFactory,
+    provider: () => provider,
+    serverWallet: () => serverWallet
 };

@@ -11,6 +11,17 @@ router.use((req, res, next) => {
     next();
 });
 
+// 투표 임계값 조회
+router.get('/threshold', async (req, res) => {
+    try {
+        const threshold = Number(process.env.VOTE_THRESHOLD) || 10;
+        res.json({ threshold });
+    } catch (error) {
+        console.error('임계값 조회 실패:', error);
+        res.status(500).json({ error: 'Failed to get vote threshold' });
+    }
+});
+
 // 투표 목록 조회
 router.get('/', async (req, res) => {
     try {
@@ -258,12 +269,26 @@ router.post('/:id/mint', async (req, res) => {
                 const exists = await db.Artwork.findOne({ where: { token_id: tk } });
                 if (exists && exists.id !== proposal.artwork.id) {
                     console.warn('[mint] token_id 중복 감지 → artwork.token_id 업데이트 보류:', tk);
-                    await proposal.artwork.update({ status: 'minted' });
+                    await proposal.artwork.update({ 
+                        status: 'minted',
+                        owner_address: artistAddress,
+                        is_purchased: false
+                    });
                 } else {
-                    await proposal.artwork.update({ status: 'minted', token_id: tk });
+                    await proposal.artwork.update({ 
+                        status: 'minted', 
+                        token_id: tk,
+                        owner_address: artistAddress,
+                        is_purchased: false
+                    });
                 }
             } else {
-                await proposal.artwork.update({ status: 'minted', token_id: null });
+                await proposal.artwork.update({ 
+                    status: 'minted', 
+                    token_id: null,
+                    owner_address: artistAddress,
+                    is_purchased: false
+                });
             }
         }
 
@@ -490,7 +515,9 @@ router.post('/:id/sign-userop', async (req, res) => {
         if (proposal.artwork) {
             await proposal.artwork.update({
                 status: 'minted',
-                token_id: mintResult.tokenId || null
+                token_id: mintResult.tokenId || null,
+                owner_address: artistAddress,
+                is_purchased: false
             });
         }
 

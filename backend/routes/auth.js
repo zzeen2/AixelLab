@@ -25,7 +25,7 @@ router.get('/google/callback',
                 defaults: {
                     email: req.user.email,
                     display_name: req.user.name,
-                    wallet_address: req.user.walletAddress || '0x0000000000000000000000000000000000000000',
+                    wallet_address: '0x0000000000000000000000000000000000000000', // Google 사용자는 지갑 생성 시 EOA로 업데이트
                     login_type: 'google',
                     is_eligible_voter: true,
                     vote_weight: 0,
@@ -138,18 +138,18 @@ router.post('/metamask/verify', async (req, res) => {
             });
         }
 
-        // 최초 로그인 시 AXC 100 환영 지급 (스마트 계정 기준)
+        // 최초 로그인 시 AXC 100 환영 지급 (MetaMask는 EOA 기준)
         if (created) {
             try {
                 const contractManager = require('../utils/contractManager');
-                const welcome = await contractManager.grantWelcomeAxc(walletAddress, '100');
+                const welcome = await contractManager.grantWelcomeAxcToEOA(walletAddress, '100');
                 if (welcome.success) {
-                    console.log(`🎁 AXC 100 지급 완료 (MetaMask) → ${welcome.account}`);
+                    console.log(`🎁 AXC 100 지급 완료 (MetaMask EOA) → ${welcome.account}`);
                 } else {
-                    console.log('AXC 지급 실패(MetaMask):', welcome.error);
+                    console.log('AXC 지급 실패(MetaMask EOA):', welcome.error);
                 }
             } catch (e) {
-                console.log('AXC 지급 처리 중 오류(MetaMask):', e.message);
+                console.log('AXC 지급 처리 중 오류(MetaMask EOA):', e.message);
             }
         }
 
@@ -336,6 +336,7 @@ router.post('/create-wallet', isAuthenticated, async (req, res) => {
 
         // DB 업데이트
         await currentUser.update({
+            wallet_address: eoaAddress, // wallet_address도 EOA 주소로 설정
             eoa_address: eoaAddress,
             password_hash: hashedPassword,
             wallet_created: true,
@@ -344,17 +345,17 @@ router.post('/create-wallet', isAuthenticated, async (req, res) => {
 
         console.log(`✅ 지갑 생성 완료: ${currentUser.display_name} (${eoaAddress.slice(0, 8)}...)`);
 
-        // 환영 AXC 100 지급 (스마트 계정으로)
+        // 환영 AXC 100 지급 (Google은 Smart Account 기준)
         try {
             const contractManager = require('../utils/contractManager');
             const welcome = await contractManager.grantWelcomeAxc(eoaAddress, '100');
             if (welcome.success) {
-                console.log(`🎁 AXC 100 지급 완료 → ${welcome.account}`);
+                console.log(`🎁 AXC 100 지급 완료 (Google SA) → ${welcome.account}`);
             } else {
-                console.log('AXC 지급 실패:', welcome.error);
+                console.log('AXC 지급 실패(Google SA):', welcome.error);
             }
         } catch (e) {
-            console.log('AXC 지급 처리 중 오류:', e.message);
+            console.log('AXC 지급 처리 중 오류(Google SA):', e.message);
         }
 
         res.json({ 

@@ -57,7 +57,6 @@ class User extends Model {
                 type: DataTypes.INTEGER, 
                 defaultValue: 0 
             },
-            // cache columns
             smart_account_address: {
                 type: DataTypes.STRING(42),
                 allowNull: true,

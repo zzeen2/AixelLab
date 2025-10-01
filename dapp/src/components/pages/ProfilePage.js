@@ -499,14 +499,15 @@ const Modal = styled.div`
 
 const ModalContent = styled.div`
   position: relative;
-  background: rgba(18, 18, 22, 0.85);
+  background: rgba(18, 18, 22, 0.95);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 20px;
-  padding: 32px;
-  width: 440px;
+  padding: 40px;
+  width: 500px;
   max-width: 92vw;
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.6);
   overflow: hidden;
+  backdrop-filter: blur(20px);
 
   &::before {
     content: '';
@@ -547,9 +548,9 @@ const ModalSubtitle = styled.p`
 const FieldGroup = styled.div`
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-left: 12px;
-  margin-right: 12px;
+  gap: 12px;
+  margin-bottom: 20px;
+  margin-right: 20px;
 `;
 
 const FieldLabel = styled.label`
@@ -581,9 +582,9 @@ const PasswordInput = styled.input`
 
 const ModalButtons = styled.div`
   display: flex;
-  gap: 10px;
+  gap: 12px;
   justify-content: flex-end;
-  margin-top: 14px;
+  margin-top: 24px;
 `;
 
 const ModalButton = styled.button`
@@ -596,12 +597,13 @@ const ModalButton = styled.button`
   transition: all 0.2s ease;
   
   &.primary {
-    background: linear-gradient(135deg, #7877c6 0%, #ff77c6 100%);
+    background: #8b5cf6;
     color: white;
     
     &:hover {
+      background: #7c3aed;
       transform: translateY(-2px);
-      box-shadow: 0 8px 24px rgba(120, 119, 198, 0.4);
+      box-shadow: 0 8px 24px rgba(139, 92, 246, 0.4);
     }
   }
   
@@ -714,7 +716,24 @@ const ProfilePage = () => {
         
         switch (activeTab) {
             case 'all':
-                return artworks;
+                // 사용자와 관련된 모든 작품 표시
+                if (!userInfo || !userInfo.id) return artworks;
+                const allCurrentWallet = (userInfo?.wallet_address || '').toLowerCase();
+                const allCurrentUserId = userInfo?.id;
+                return artworks.filter(a => {
+                    // 1. 작가의 작품 (user_id_fk가 현재 사용자와 일치)
+                    const isCreator = typeof a.user_id_fk === 'number' && typeof allCurrentUserId === 'number' ? a.user_id_fk === allCurrentUserId : false;
+                    
+                    // 2. 현재 소유한 NFT (owner_address가 현재 지갑과 일치)
+                    const owner = (a.owner_address || '').toLowerCase();
+                    const isOwner = owner && owner === allCurrentWallet;
+                    
+                    // 3. 구매한 NFT (is_purchased: true이고 소유자)
+                    const isPurchased = a.is_purchased && isOwner;
+                    
+                    
+                    return isCreator || isOwner || isPurchased;
+                });
             case 'myartworks':
                 // 서브탭에 따른 필터링
                 if (activeSubTab === 'pending') {
@@ -729,15 +748,46 @@ const ProfilePage = () => {
                 // 사용자 정보가 없으면 My NFTs는 표시하지 않음
                 if (!userInfo || !userInfo.id) return [];
                 const currentWallet = (userInfo?.wallet_address || '').toLowerCase();
+                const currentSmartAccount = (userInfo?.smart_account || '').toLowerCase();
                 const currentUserId = userInfo?.id;
+                
+                console.log('My NFTs 디버깅:', {
+                    currentWallet,
+                    currentSmartAccount,
+                    currentUserId,
+                    artworksCount: artworks.length,
+                    mintedArtworks: artworks.filter(a => a.status === 'minted').length,
+                    artworks: artworks.map(a => ({
+                        id: a.id,
+                        title: a.title,
+                        user_id_fk: a.user_id_fk,
+                        owner_address: a.owner_address,
+                        is_purchased: a.is_purchased
+                    }))
+                });
+                
                 // 오직 내 artworks 목록을 기준으로 필터 (전역 mintedNFTs 병합 제거)
-                return artworks.filter(a => {
+                const filtered = artworks.filter(a => {
                     if (a.status !== 'minted') return false;
                     const owner = (a.owner_address || '').toLowerCase();
                     const ownerMatchEOA = owner && owner === currentWallet;
+                    const ownerMatchSmartAccount = owner && currentSmartAccount && owner === currentSmartAccount;
                     const creatorMatch = typeof a.user_id_fk === 'number' && typeof currentUserId === 'number' ? a.user_id_fk === currentUserId : false;
-                    return ownerMatchEOA || creatorMatch;
+                    
+                    console.log(`작품 ${a.id} 필터링:`, {
+                        title: a.title,
+                        owner,
+                        ownerMatchEOA,
+                        ownerMatchSmartAccount,
+                        creatorMatch,
+                        result: ownerMatchEOA || ownerMatchSmartAccount || creatorMatch
+                    });
+                    
+                    return ownerMatchEOA || ownerMatchSmartAccount || creatorMatch;
                 });
+                
+                console.log('My NFTs 필터링 결과:', filtered.length);
+                return filtered;
             case 'onSale':
                 // 활성 리스팅 토큰ID 집합 생성
                 const activeIds = new Set(
@@ -755,6 +805,8 @@ const ProfilePage = () => {
                     if (!Number.isFinite(tk)) continue;
                     if (!activeIds.has(tk)) continue;
                     if (addedTokenIds.has(tk)) continue;
+                    // minted 상태인 작품만 On Sale에 표시
+                    if (a.status !== 'minted') continue;
                     addedTokenIds.add(tk);
                     picked.push(a);
                 }
@@ -771,7 +823,22 @@ const ProfilePage = () => {
     const tabCounts = {
         all: artworks.length,
         myartworks: artworks.filter(a => ['pending', 'approved'].includes(a.status) && !a.is_purchased).length,
-        mynfts: mintedNFTs.length,
+        mynfts: (() => {
+            // My NFTs는 minted 상태인 작품만 카운트
+            if (!userInfo || !userInfo.id) return 0;
+            const currentWallet = (userInfo?.wallet_address || '').toLowerCase();
+            const currentSmartAccount = (userInfo?.smart_account || '').toLowerCase();
+            const currentUserId = userInfo?.id;
+            
+            return artworks.filter(a => {
+                if (a.status !== 'minted') return false;
+                const owner = (a.owner_address || '').toLowerCase();
+                const ownerMatchEOA = owner && owner === currentWallet;
+                const ownerMatchSmartAccount = owner && currentSmartAccount && owner === currentSmartAccount;
+                const creatorMatch = typeof a.user_id_fk === 'number' && typeof currentUserId === 'number' ? a.user_id_fk === currentUserId : false;
+                return ownerMatchEOA || ownerMatchSmartAccount || creatorMatch;
+            }).length;
+        })(),
         onSale: (() => {
             const activeIds = new Set(
                 Object.keys(listingByToken)
@@ -878,7 +945,7 @@ const ProfilePage = () => {
                 setPendingMints(response.pendingMints);
             }
         } catch (error) {
-            console.error('민팅 대기 목록 조회 실패:', error);
+            console.error('Failed to fetch pending mints:', error);
         }
     };
 
@@ -898,7 +965,7 @@ const ProfilePage = () => {
     // 민팅 실행
     const handleMinting = async () => {
         if (userInfo?.login_type === 'google' && !mintingPassword) {
-            alert('비밀번호를 입력해주세요.');
+            alert('Please enter your password.');
             return;
         }
         
@@ -906,7 +973,7 @@ const ProfilePage = () => {
         try {
             const response = await executeMinting(selectedProposal.id, mintingPassword);
             if (response.success) {
-                alert('NFT 민팅이 성공적으로 완료되었습니다!');
+                alert('NFT minting completed successfully!');
                 setShowMintingModal(false);
                 setMintingPassword('');
                 setSelectedProposal(null);
@@ -914,7 +981,7 @@ const ProfilePage = () => {
                 await fetchMintedNFTs();
             }
         } catch (error) {
-            alert('민팅에 실패했습니다: ' + (error.response?.data?.error || error.message));
+            alert('Minting failed: ' + (error.response?.data?.error || error.message));
         } finally {
             setIsMinting(false);
         }
@@ -940,7 +1007,7 @@ const ProfilePage = () => {
     // 지갑 생성
     const handleCreateWallet = async () => {
         if (!password || !confirmPassword) {
-            alert('비밀번호를 입력해주세요.');
+            alert('Please enter your password.');
             return;
         }
         
@@ -992,7 +1059,7 @@ const ProfilePage = () => {
                 }
             }
         } catch (error) {
-            alert('지갑 생성에 실패했습니다: ' + (error.response?.data?.message || error.message));
+            alert('Failed to create wallet: ' + (error.response?.data?.message || error.message));
         } finally {
             setIsCreatingWallet(false);
         }
@@ -1128,7 +1195,7 @@ useEffect(() => {
                                                                 Smart Account: {smartAccount}
                                                             </WalletAddress>
                                                         )} */}
-                                                        <WalletStatus>✓ 지갑 사용 가능</WalletStatus>
+                                                        <WalletStatus>✓ Wallet Ready</WalletStatus>
                                                     </div>
                                                 ) : (
                                                     <>
@@ -1149,7 +1216,7 @@ useEffect(() => {
                                                     }
                                                 </WalletAddress>
                                                 {userInfo.wallet_address && userInfo.wallet_address !== '0x0000000000000000000000000000000000000000' && (
-                                                    <WalletStatus>✓ 지갑 사용 가능</WalletStatus>
+                                                    <WalletStatus>✓ Wallet Ready</WalletStatus>
                                                 )}
                                             </>
                                         )}
@@ -1204,7 +1271,7 @@ useEffect(() => {
                                 setActiveSubTab(null);
                             }}
                         >
-                            🎨 My Artworks ({tabCounts.myartworks})
+                            My Artworks ({tabCounts.myartworks})
                         </TabButton>
                         <TabButton
                             active={activeTab === 'mynfts'}
@@ -1213,7 +1280,7 @@ useEffect(() => {
                                 setActiveSubTab(null);
                             }}
                         >
-                            🪙 My NFTs ({tabCounts.mynfts})
+                            My NFTs ({tabCounts.mynfts})
                         </TabButton>
                         <TabButton
                             active={activeTab === 'onSale'}
@@ -1256,13 +1323,13 @@ useEffect(() => {
                                         active={activeSubTab === 'pending'}
                                         onClick={() => setActiveSubTab('pending')}
                                     >
-                                        📝 Pending ({artworks.filter(a => a.status === 'pending').length})
+                                        Pending ({artworks.filter(a => a.status === 'pending').length})
                                     </SubTabButton>
                                     <SubTabButton
                                         active={activeSubTab === 'approved'}
                                         onClick={() => setActiveSubTab('approved')}
                                     >
-                                        ✅ Approved ({artworks.filter(a => a.status === 'approved').length})
+                                        Approved ({artworks.filter(a => a.status === 'approved').length})
                                     </SubTabButton>
                                     
                                 </>
@@ -1273,13 +1340,13 @@ useEffect(() => {
                                         active={activeSubTab === 'created'}
                                         onClick={() => setActiveSubTab('created')}
                                     >
-                                        🎨 Created ({mintedNFTs.filter(nft => !nft.is_purchased).length})
+                                        Created ({getFilteredArtworks().filter(nft => !nft.is_purchased).length})
                                     </SubTabButton>
                                     <SubTabButton
                                         active={activeSubTab === 'purchased'}
                                         onClick={() => setActiveSubTab('purchased')}
                                     >
-                                        💰 Purchased ({mintedNFTs.filter(nft => nft.is_purchased).length})
+                                        Purchased ({getFilteredArtworks().filter(nft => nft.is_purchased).length})
                                     </SubTabButton>
                                 </>
                             )}
@@ -1291,7 +1358,7 @@ useEffect(() => {
                     <ArtworkGrid>
                         <GridHeader>
                             <ResultCount>
-                                {activeTab === 'mynfts' ? mintedNFTs.length : filteredArtworks.length} items
+                                {activeTab === 'mynfts' ? getFilteredArtworks().length : filteredArtworks.length} items
                             </ResultCount>
                         </GridHeader>
                         
@@ -1353,7 +1420,7 @@ useEffect(() => {
                                                 <NFTPrice>Token ID: {artwork.token_id}</NFTPrice>
                                                 {artwork.status === 'approved' && artwork.proposal && (
                                                     <div style={{ fontSize: '12px', color: '#10b981', marginTop: '4px' }}>
-                                                        ✅ Ready to Mint
+                                                        Ready to Mint
                                                     </div>
                                                 )}
                                             </ArtworkInfo>
@@ -1365,13 +1432,14 @@ useEffect(() => {
                         ) : activeTab === 'mynfts' ? (
                             // My NFTs 탭: 서브 탭에 따라 필터링
                             (() => {
-                                let filteredNFTs = mintedNFTs;
+                                // My NFTs 탭의 필터링된 작품들 사용
+                                let filteredNFTs = getFilteredArtworks();
                                 
                                 // 서브 탭에 따라 추가 필터링
                                 if (activeSubTab === 'created') {
-                                    filteredNFTs = mintedNFTs.filter(nft => !nft.is_purchased);
+                                    filteredNFTs = filteredNFTs.filter(nft => !nft.is_purchased);
                                 } else if (activeSubTab === 'purchased') {
-                                    filteredNFTs = mintedNFTs.filter(nft => nft.is_purchased);
+                                    filteredNFTs = filteredNFTs.filter(nft => nft.is_purchased);
                                 }
                                 // 서브 탭이 선택되지 않았으면 모든 NFT 표시
                                 
@@ -1480,7 +1548,7 @@ useEffect(() => {
                                                     </ArtworkStatus>
                                                     {artwork.proposal && (
                                                         <div style={{ fontSize: '12px', color: 'rgba(255, 255, 255, 0.5)' }}>
-                                                            {artwork.proposal.votes_for || 0}/{artwork.proposal.threshold || 10} votes
+                                                            {artwork.proposal.votes_for || 0}/{artwork.proposal.threshold || 1} votes
                                                         </div>
                                                     )}
                                                 </div>
@@ -1517,7 +1585,7 @@ useEffect(() => {
                             />
                         </FieldGroup>
                         
-                        <FieldGroup style={{ marginTop: '10px' }}>
+                        <FieldGroup>
                             <FieldLabel>Confirm password</FieldLabel>
                             <PasswordInput
                                 type="password"
@@ -1556,23 +1624,23 @@ useEffect(() => {
             {showMintingModal && selectedProposal && (
                 <Modal>
                     <ModalContent>
-                        <ModalTitle>NFT 민팅</ModalTitle>
+                        <ModalTitle>NFT Minting</ModalTitle>
                         {userInfo?.login_type === 'google' ? (
                             <>
                                 <p style={{ color: 'rgba(255, 255, 255, 0.6)', fontSize: '14px', marginBottom: '16px' }}>
-                                    민팅하려면 지갑 비밀번호를 입력해주세요.
+                                    Please enter your wallet password to mint.
                                 </p>
                                 
                                 <PasswordInput
                                     type="password"
-                                    placeholder="민팅 비밀번호"
+                                    placeholder="Minting password"
                                     value={mintingPassword}
                                     onChange={(e) => setMintingPassword(e.target.value)}
                                 />
                             </>
                         ) : (
                             <p style={{ color: 'rgba(255, 255, 255, 0.6)', fontSize: '14px', marginBottom: '16px' }}>
-                                MetaMask 지갑으로 민팅을 진행합니다.
+                                Minting will proceed with your MetaMask wallet.
                             </p>
                         )}
                         
@@ -1585,7 +1653,7 @@ useEffect(() => {
                                     setSelectedProposal(null);
                                 }}
                             >
-                                취소
+                                Cancel
                             </ModalButton>
                             <ModalButton 
                                 className="primary" 
@@ -1595,7 +1663,7 @@ useEffect(() => {
                                 }}
                                 disabled={isMinting}
                             >
-                                {isMinting ? '민팅 중...' : 'NFT 민팅하기'}
+                                {isMinting ? 'Minting...' : 'Mint NFT'}
                             </ModalButton>
                         </ModalButtons>
                     </ModalContent>

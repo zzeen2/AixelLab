@@ -1,5 +1,16 @@
 import axios from "axios";
 
+// 투표 임계값 가져오기
+export const getVoteThreshold = async () => {
+    try {
+        const response = await axios.get(`http://localhost:4000/voting/threshold`, {withCredentials: true});
+        return response.data.threshold;
+    } catch (error) {
+        console.error('임계값 조회 실패:', error);
+        return 10; // 기본값
+    }
+}
+
 // 투표 목록 가져오기
 export const getVotes = async () => {
     try {

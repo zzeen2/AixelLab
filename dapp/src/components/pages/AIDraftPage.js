@@ -343,16 +343,16 @@ const AIDraftPage = () => {
                                 }}
                             />
                         ) : (
-                            <PreviewText>✨ Your generated image will appear here</PreviewText>
+                            <PreviewText>Your generated image will appear here</PreviewText>
                         )}
                     </PreviewArea>
                     
                     <ActionButtons>
                         <ActionButton onClick={handleSave} disabled={!generatedImage || isGenerating}>
-                            💾 Save Draft
+                            Save Draft
                         </ActionButton>
                         <ActionButton primary onClick={handleEdit} disabled={!generatedImage || isGenerating}>
-                            🎨 Open in Editor
+                            Open in Editor
                         </ActionButton>
                     </ActionButtons>
                 </RightPanel>
